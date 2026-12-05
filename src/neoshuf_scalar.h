@@ -21,7 +21,7 @@ NSHUF_INLINE uint64_t nshuf_transpose8_u64(uint64_t x) {
     return x;
 }
 
-static void nshuf_trans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_trans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
                                    const uint8_t *NSHUF_RESTRICT in,
                                    size_t n, size_t plane_stride) {
     const size_t p = n / 8;
@@ -34,7 +34,7 @@ static void nshuf_trans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-static void nshuf_untrans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_untrans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
                                      const uint8_t *NSHUF_RESTRICT in,
                                      size_t n, size_t plane_stride) {
     const size_t p = n / 8;
@@ -47,7 +47,7 @@ static void nshuf_untrans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-static void nshuf_trans_byte_2_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_trans_byte_2_scalar(uint8_t *NSHUF_RESTRICT out,
                                       const uint8_t *NSHUF_RESTRICT in,
                                       size_t n, size_t plane_stride) {
     for (size_t i = 0; i < n; i++) {
@@ -56,7 +56,7 @@ static void nshuf_trans_byte_2_scalar(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-static void nshuf_untrans_byte_2_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_untrans_byte_2_scalar(uint8_t *NSHUF_RESTRICT out,
                                         const uint8_t *NSHUF_RESTRICT in,
                                         size_t n, size_t plane_stride) {
     for (size_t i = 0; i < n; i++) {
@@ -65,7 +65,7 @@ static void nshuf_untrans_byte_2_scalar(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-static void nshuf_trans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_trans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
                                       const uint8_t *NSHUF_RESTRICT in,
                                       size_t n, size_t plane_stride) {
     for (size_t i = 0; i < n; i++) {
@@ -76,7 +76,7 @@ static void nshuf_trans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-static void nshuf_untrans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_untrans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
                                         const uint8_t *NSHUF_RESTRICT in,
                                         size_t n, size_t plane_stride) {
     for (size_t i = 0; i < n; i++) {
@@ -87,7 +87,7 @@ static void nshuf_untrans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-static void nshuf_trans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_trans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
                                       const uint8_t *NSHUF_RESTRICT in,
                                       size_t n, size_t plane_stride) {
     for (size_t i = 0; i < n; i++)
@@ -95,7 +95,7 @@ static void nshuf_trans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
             out[b * plane_stride + i] = in[8 * i + b];
 }
 
-static void nshuf_untrans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
+static inline void nshuf_untrans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
                                         const uint8_t *NSHUF_RESTRICT in,
                                         size_t n, size_t plane_stride) {
     for (size_t i = 0; i < n; i++)
@@ -137,6 +137,7 @@ NSHUF_INLINE void nshuf_decode_generic(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
+#if !defined(NEOSHUF_BUILD_TU_AVX2) && !defined(NEOSHUF_BUILD_TU_AVX512)
 static const struct neoshuf_ops neoshuf_ops_scalar = {
     "scalar",
     0,
@@ -149,5 +150,6 @@ static const struct neoshuf_ops neoshuf_ops_scalar = {
     nshuf_trans_byte_8_scalar,
     nshuf_untrans_byte_8_scalar
 };
+#endif
 
 #endif /* NEOSHUF_SCALAR_H */

@@ -20,8 +20,11 @@
 #include <immintrin.h>
 
 #if defined(__GNUC__) || defined(__clang__)
-#define NSHUF_X86_TARGET_ATTRS 1
+#if defined(NEOSHUF_MULTI_TU)
+#define NSHUF_TARGET(x)
+#else
 #define NSHUF_TARGET(x) __attribute__((target(x)))
+#endif
 #if (defined(__clang__) && __clang_major__ >= 8) || \
     (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 8)
 #define NEOSHUF_HAVE_AVX512VBMI_GFNI 1
@@ -39,14 +42,107 @@
 #define NEOSHUF_HAVE_AVX2 1
 #define NEOSHUF_HAVE_SSE2 1
 #else
-/* MSVC or other non-GNU compilers: compile only baseline or flags passed at build time. */
-#define NSHUF_X86_TARGET_ATTRS 0
+/* MSVC or other non-GNU compilers */
 #define NSHUF_TARGET(x)
-#define NEOSHUF_HAVE_AVX512VBMI_GFNI (defined(__AVX512VBMI__) && defined(__AVX512VL__) && defined(__GFNI__))
-#define NEOSHUF_HAVE_AVX512BW        (defined(__AVX512BW__) && defined(__AVX512VL__))
-#define NEOSHUF_HAVE_AVX2_GFNI       (defined(__AVX2__) && defined(__GFNI__))
-#define NEOSHUF_HAVE_AVX2            defined(__AVX2__)
-#define NEOSHUF_HAVE_SSE2            (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#if defined(NEOSHUF_MULTI_TU)
+#if defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(_M_IX86)
+#define NEOSHUF_HAVE_SSE2 1
+#else
+#define NEOSHUF_HAVE_SSE2 0
+#endif
+#if defined(_MSC_VER) && _MSC_VER >= 1800
+#define NEOSHUF_HAVE_AVX2 1
+#else
+#define NEOSHUF_HAVE_AVX2 0
+#endif
+#if defined(_MSC_VER) && _MSC_VER >= 1910
+#define NEOSHUF_HAVE_AVX512BW 1
+#else
+#define NEOSHUF_HAVE_AVX512BW 0
+#endif
+#if defined(_MSC_VER) && _MSC_VER >= 1924
+#define NEOSHUF_HAVE_AVX2_GFNI 1
+#define NEOSHUF_HAVE_AVX512VBMI_GFNI 1
+#else
+#define NEOSHUF_HAVE_AVX2_GFNI 0
+#define NEOSHUF_HAVE_AVX512VBMI_GFNI 0
+#endif
+#else
+#if defined(__AVX512VBMI__) && defined(__AVX512VL__) && defined(__GFNI__)
+#define NEOSHUF_HAVE_AVX512VBMI_GFNI 1
+#else
+#define NEOSHUF_HAVE_AVX512VBMI_GFNI 0
+#endif
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+#define NEOSHUF_HAVE_AVX512BW 1
+#else
+#define NEOSHUF_HAVE_AVX512BW 0
+#endif
+#if defined(__AVX2__) && defined(__GFNI__)
+#define NEOSHUF_HAVE_AVX2_GFNI 1
+#else
+#define NEOSHUF_HAVE_AVX2_GFNI 0
+#endif
+#if defined(__AVX2__)
+#define NEOSHUF_HAVE_AVX2 1
+#else
+#define NEOSHUF_HAVE_AVX2 0
+#endif
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__AVX__)
+#define NEOSHUF_HAVE_SSE2 1
+#else
+#define NEOSHUF_HAVE_SSE2 0
+#endif
+#endif /* NEOSHUF_MULTI_TU */
+#endif /* __GNUC__ || __clang__ */
+
+#if defined(NEOSHUF_MULTI_TU)
+#define NSHUF_OPS_DECL const struct neoshuf_ops
+#if NEOSHUF_HAVE_SSE2
+extern const struct neoshuf_ops neoshuf_ops_sse2;
+#endif
+#if NEOSHUF_HAVE_AVX2
+extern const struct neoshuf_ops neoshuf_ops_avx2;
+#endif
+#if NEOSHUF_HAVE_AVX2_GFNI
+extern const struct neoshuf_ops neoshuf_ops_avx2_gfni;
+#endif
+#if NEOSHUF_HAVE_AVX512BW
+extern const struct neoshuf_ops neoshuf_ops_avx512bw;
+#endif
+#if NEOSHUF_HAVE_AVX512VBMI_GFNI
+extern const struct neoshuf_ops neoshuf_ops_avx512vbmi_gfni;
+#endif
+#if defined(NEOSHUF_BUILD_TU_AVX512)
+#define NEOSHUF_EMIT_SSE2 0
+#define NEOSHUF_EMIT_AVX2 0
+#define NEOSHUF_EMIT_AVX2_GFNI 0
+#define NEOSHUF_EMIT_AVX512BW NEOSHUF_HAVE_AVX512BW
+#define NEOSHUF_EMIT_AVX512VBMI_GFNI NEOSHUF_HAVE_AVX512VBMI_GFNI
+#elif defined(NEOSHUF_BUILD_TU_AVX2)
+#define NEOSHUF_EMIT_SSE2 0
+#define NEOSHUF_EMIT_AVX2 NEOSHUF_HAVE_AVX2
+#define NEOSHUF_EMIT_AVX2_GFNI NEOSHUF_HAVE_AVX2_GFNI
+#define NEOSHUF_EMIT_AVX512BW 0
+#define NEOSHUF_EMIT_AVX512VBMI_GFNI 0
+#else
+#define NEOSHUF_EMIT_SSE2 NEOSHUF_HAVE_SSE2
+#define NEOSHUF_EMIT_AVX2 0
+#define NEOSHUF_EMIT_AVX2_GFNI 0
+#define NEOSHUF_EMIT_AVX512BW 0
+#define NEOSHUF_EMIT_AVX512VBMI_GFNI 0
+#endif
+#define NSHUF_CALL_SSE2(fn, o, i, n, p) (neoshuf_ops_sse2.fn((o), (i), (n), (p)))
+#define NSHUF_CALL_AVX2(fn, o, i, n, p) (neoshuf_ops_avx2.fn((o), (i), (n), (p)))
+#else
+#define NSHUF_OPS_DECL static const struct neoshuf_ops
+#define NEOSHUF_EMIT_SSE2 NEOSHUF_HAVE_SSE2
+#define NEOSHUF_EMIT_AVX2 NEOSHUF_HAVE_AVX2
+#define NEOSHUF_EMIT_AVX2_GFNI NEOSHUF_HAVE_AVX2_GFNI
+#define NEOSHUF_EMIT_AVX512BW NEOSHUF_HAVE_AVX512BW
+#define NEOSHUF_EMIT_AVX512VBMI_GFNI NEOSHUF_HAVE_AVX512VBMI_GFNI
+#define NSHUF_CALL_SSE2(fn, o, i, n, p) (nshuf_##fn##_sse2((o), (i), (n), (p)))
+#define NSHUF_CALL_AVX2(fn, o, i, n, p) (nshuf_##fn##_avx2((o), (i), (n), (p)))
 #endif
 
 #if defined(_MSC_VER)
@@ -71,10 +167,20 @@ NSHUF_INLINE void nshuf_store64(void *p, uint64_t v) { memcpy(p, &v, 8); }
 #define NSHUF_MM256_COMBINE(lo, hi) \
     _mm256_inserti128_si256(_mm256_castsi128_si256(lo), (hi), 1)
 
+NSHUF_INLINE uint64_t nshuf_mm_cvtsi128_u64(__m128i a) {
+#if defined(__x86_64__) || defined(_M_X64)
+    return (uint64_t)_mm_cvtsi128_si64(a);
+#else
+    uint64_t r;
+    _mm_storel_epi64((__m128i *)&r, a);
+    return r;
+#endif
+}
+
 /* =========================================================================
- * SSE2 kernels (baseline x86-64 / SSE2)
+ * SSE2 kernels (baseline x86 / x86-64)
  * ========================================================================= */
-#if NEOSHUF_HAVE_SSE2
+#if NEOSHUF_EMIT_SSE2
 
 NSHUF_TARGET("sse2")
 NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
@@ -92,8 +198,7 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
         }
     }
     for (; i < p; i++) {
-        uint64_t a = nshuf_load64(in + i * 8);
-        __m128i u = _mm_cvtsi64_si128((long long)a);
+        __m128i u = _mm_loadl_epi64((const __m128i *)(in + i * 8));
         out[7 * plane_stride + i] = (uint8_t)_mm_movemask_epi8(u);
         for (int b = 6; b >= 0; b--) {
             NSHUF_X86_OPT_BARRIER(u);
@@ -380,7 +485,7 @@ static void nshuf_untrans_byte_8_sse2(uint8_t *NSHUF_RESTRICT out,
         nshuf_untrans_byte_8_scalar(out + i * 8, in + i, n - i, plane_stride);
 }
 
-static const struct neoshuf_ops neoshuf_ops_sse2 = {
+NSHUF_OPS_DECL neoshuf_ops_sse2 = {
     "sse2",
     0,
     nshuf_trans_bit_sse2,
@@ -392,12 +497,12 @@ static const struct neoshuf_ops neoshuf_ops_sse2 = {
     nshuf_trans_byte_8_sse2,
     nshuf_untrans_byte_8_sse2
 };
-#endif /* NEOSHUF_HAVE_SSE2 */
+#endif /* NEOSHUF_EMIT_SSE2 */
 
 /* =========================================================================
  * AVX2 kernels (512B tiled bit transpose + 256-bit 2/4/8-byte transpose)
  * ========================================================================= */
-#if NEOSHUF_HAVE_AVX2
+#if NEOSHUF_EMIT_AVX2
 
 NSHUF_TARGET("avx2")
 static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
@@ -435,7 +540,7 @@ static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
         }
     }
     if (i < p)
-        nshuf_trans_bit_sse2_block(out + i, in + i * 8, (p - i) * 8, plane_stride);
+        nshuf_trans_bit_scalar(out + i, in + i * 8, (p - i) * 8, plane_stride);
 }
 
 NSHUF_TARGET("avx2")
@@ -541,7 +646,7 @@ static void nshuf_trans_byte_2_avx2(uint8_t *NSHUF_RESTRICT out,
                             _mm256_packus_epi16(_mm256_srli_epi16(u0, 8),   _mm256_srli_epi16(u1, 8)));
     }
     if (i < n)
-        nshuf_trans_byte_2_sse2(out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_CALL_SSE2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride);
 }
 
 NSHUF_TARGET("avx2")
@@ -556,7 +661,7 @@ static void nshuf_untrans_byte_2_avx2(uint8_t *NSHUF_RESTRICT out,
         _mm256_storeu_si256((__m256i *)(out + i * 2 + 32), _mm256_unpackhi_epi8(u0, u1));
     }
     if (i < n)
-        nshuf_untrans_byte_2_sse2(out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_CALL_SSE2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride);
 }
 
 /* 32 elements (128B) per iteration with 4 full 256-bit stores. */
@@ -585,7 +690,7 @@ static void nshuf_trans_byte_4_avx2(uint8_t *NSHUF_RESTRICT out,
                             _mm256_permutevar8x32_epi32(_mm256_unpackhi_epi64(u1, u3), perm));
     }
     if (i < n)
-        nshuf_trans_byte_4_sse2(out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_CALL_SSE2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride);
 }
 
 NSHUF_TARGET("avx2")
@@ -608,7 +713,7 @@ static void nshuf_untrans_byte_4_avx2(uint8_t *NSHUF_RESTRICT out,
         _mm256_storeu_si256((__m256i *)(out + i * 4 + 96), _mm256_permute2x128_si256(v2, v3, 0x31));
     }
     if (i < n)
-        nshuf_untrans_byte_4_sse2(out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_CALL_SSE2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride);
 }
 
 /* 32 elements (256B) per iteration in AVX2. */
@@ -652,7 +757,7 @@ static void nshuf_trans_byte_8_avx2(uint8_t *NSHUF_RESTRICT out,
         _mm256_storeu_si256((__m256i *)(out + 7 * plane_stride + i), _mm256_permute2x128_si256(w3, w7, 0x31));
     }
     if (i < n)
-        nshuf_trans_byte_8_sse2(out + i, in + i * 8, n - i, plane_stride);
+        NSHUF_CALL_SSE2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride);
 }
 
 NSHUF_TARGET("avx2")
@@ -691,10 +796,10 @@ static void nshuf_untrans_byte_8_avx2(uint8_t *NSHUF_RESTRICT out,
         _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 7), _mm256_permute2x128_si256(w6, w7, 0x31));
     }
     if (i < n)
-        nshuf_untrans_byte_8_sse2(out + i * 8, in + i, n - i, plane_stride);
+        NSHUF_CALL_SSE2(untrans_byte_8, out + i * 8, in + i, n - i, plane_stride);
 }
 
-static const struct neoshuf_ops neoshuf_ops_avx2 = {
+NSHUF_OPS_DECL neoshuf_ops_avx2 = {
     "avx2",
     0,
     nshuf_trans_bit_avx2,
@@ -706,12 +811,12 @@ static const struct neoshuf_ops neoshuf_ops_avx2 = {
     nshuf_trans_byte_8_avx2,
     nshuf_untrans_byte_8_avx2
 };
-#endif /* NEOSHUF_HAVE_AVX2 */
+#endif /* NEOSHUF_EMIT_AVX2 */
 
 /* =========================================================================
  * AVX2 + GFNI kernels (for Intel hybrid/laptop/desktop CPUs without AVX-512)
  * ========================================================================= */
-#if NEOSHUF_HAVE_AVX2_GFNI
+#if NEOSHUF_EMIT_AVX2_GFNI
 
 NSHUF_TARGET("avx2,gfni")
 static void nshuf_trans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
@@ -847,7 +952,7 @@ static void nshuf_untrans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
         nshuf_untrans_bit_avx2(out + i * 8, in + i, (p - i) * 8, plane_stride);
 }
 
-static const struct neoshuf_ops neoshuf_ops_avx2_gfni = {
+NSHUF_OPS_DECL neoshuf_ops_avx2_gfni = {
     "avx2_gfni",
     0,
     nshuf_trans_bit_avx2_gfni,
@@ -859,12 +964,12 @@ static const struct neoshuf_ops neoshuf_ops_avx2_gfni = {
     nshuf_trans_byte_8_avx2,
     nshuf_untrans_byte_8_avx2
 };
-#endif /* NEOSHUF_HAVE_AVX2_GFNI */
+#endif /* NEOSHUF_EMIT_AVX2_GFNI */
 
 /* =========================================================================
  * AVX-512BW kernels (8x8 qword cache-line tiling + 512-bit 2/4B byte xpose)
  * ========================================================================= */
-#if NEOSHUF_HAVE_AVX512BW
+#if NEOSHUF_EMIT_AVX512BW
 
 NSHUF_TARGET("avx512bw,avx512vl")
 static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
@@ -991,14 +1096,14 @@ static void nshuf_untrans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
     }
     if (i < p) {
         const __mmask8 km = (__mmask8)((1U << (p - i)) - 1U);
-        const __mmask64 a0 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 0 * plane_stride + i));
-        const __mmask64 a1 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 1 * plane_stride + i));
-        const __mmask64 a2 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 2 * plane_stride + i));
-        const __mmask64 a3 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 3 * plane_stride + i));
-        const __mmask64 a4 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 4 * plane_stride + i));
-        const __mmask64 a5 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 5 * plane_stride + i));
-        const __mmask64 a6 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 6 * plane_stride + i));
-        const __mmask64 a7 = (__mmask64)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(km, in + 7 * plane_stride + i));
+        const __mmask64 a0 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 0 * plane_stride + i));
+        const __mmask64 a1 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 1 * plane_stride + i));
+        const __mmask64 a2 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 2 * plane_stride + i));
+        const __mmask64 a3 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 3 * plane_stride + i));
+        const __mmask64 a4 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 4 * plane_stride + i));
+        const __mmask64 a5 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 5 * plane_stride + i));
+        const __mmask64 a6 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 6 * plane_stride + i));
+        const __mmask64 a7 = (__mmask64)nshuf_mm_cvtsi128_u64(_mm_maskz_loadu_epi8(km, in + 7 * plane_stride + i));
         __m512i u = _mm512_maskz_mov_epi8(a0, c0);
         u = nshuf_mask_add_epi8(u, a1, u, c1);
         u = nshuf_mask_add_epi8(u, a2, u, c2);
@@ -1027,7 +1132,7 @@ static void nshuf_trans_byte_2_avx512bw(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + 1 * plane_stride + i), _mm512_permutexvar_epi64(perm, p1));
     }
     if (i < n)
-        nshuf_trans_byte_2_avx2(out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride);
 }
 
 NSHUF_TARGET("avx512bw,avx512vl")
@@ -1043,7 +1148,7 @@ static void nshuf_untrans_byte_2_avx512bw(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + i * 2 + 64), _mm512_unpackhi_epi8(u0, u1));
     }
     if (i < n)
-        nshuf_untrans_byte_2_avx2(out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride);
 }
 
 NSHUF_TARGET("avx512bw,avx512vl")
@@ -1071,7 +1176,7 @@ static void nshuf_trans_byte_4_avx512bw(uint8_t *NSHUF_RESTRICT out,
                             _mm512_permutexvar_epi32(perm, _mm512_unpackhi_epi64(u1, u3)));
     }
     if (i < n)
-        nshuf_trans_byte_4_avx2(out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride);
 }
 
 NSHUF_TARGET("avx512bw,avx512vl")
@@ -1099,10 +1204,26 @@ static void nshuf_untrans_byte_4_avx512bw(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + i * 4 + 64 * 3), _mm512_shuffle_i64x2(t1, t3, 0xdd));
     }
     if (i < n)
-        nshuf_untrans_byte_4_avx2(out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride);
 }
 
-static const struct neoshuf_ops neoshuf_ops_avx512bw = {
+#if defined(NEOSHUF_MULTI_TU)
+static void nshuf_trans_byte_8_avx512bw_fwd(uint8_t *NSHUF_RESTRICT out,
+                                            const uint8_t *NSHUF_RESTRICT in,
+                                            size_t n, size_t plane_stride) {
+    neoshuf_ops_avx2.trans_byte_8(out, in, n, plane_stride);
+}
+static void nshuf_untrans_byte_8_avx512bw_fwd(uint8_t *NSHUF_RESTRICT out,
+                                              const uint8_t *NSHUF_RESTRICT in,
+                                              size_t n, size_t plane_stride) {
+    neoshuf_ops_avx2.untrans_byte_8(out, in, n, plane_stride);
+}
+#else
+#define nshuf_trans_byte_8_avx512bw_fwd   nshuf_trans_byte_8_avx2
+#define nshuf_untrans_byte_8_avx512bw_fwd nshuf_untrans_byte_8_avx2
+#endif
+
+NSHUF_OPS_DECL neoshuf_ops_avx512bw = {
     "avx512bw",
     0,
     nshuf_trans_bit_avx512bw,
@@ -1111,18 +1232,18 @@ static const struct neoshuf_ops neoshuf_ops_avx512bw = {
     nshuf_untrans_byte_2_avx512bw,
     nshuf_trans_byte_4_avx512bw,
     nshuf_untrans_byte_4_avx512bw,
-    nshuf_trans_byte_8_avx2,
-    nshuf_untrans_byte_8_avx2
+    nshuf_trans_byte_8_avx512bw_fwd,
+    nshuf_untrans_byte_8_avx512bw_fwd
 };
-#endif /* NEOSHUF_HAVE_AVX512BW */
+#endif /* NEOSHUF_EMIT_AVX512BW */
 
 /* =========================================================================
  * AVX-512VBMI + GFNI kernels
  * ========================================================================= */
-#if NEOSHUF_HAVE_AVX512VBMI_GFNI
+#if NEOSHUF_EMIT_AVX512VBMI_GFNI
 
 /* In-register 8x8 transpose of 64-bit qwords across 8 zmm registers (involution). */
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 NSHUF_INLINE void nshuf_transpose_8x8_u64_avx512(__m512i z[8]) {
     const __m512i u0 = _mm512_unpacklo_epi64(z[0], z[1]);
     const __m512i u1 = _mm512_unpackhi_epi64(z[0], z[1]);
@@ -1156,7 +1277,7 @@ NSHUF_INLINE void nshuf_transpose_8x8_u64_avx512(__m512i z[8]) {
     0x3b332b231b130b03LL, 0x3a322a221a120a02LL, \
     0x3931292119110901LL, 0x3830282018100800LL)
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
                                             const uint8_t *NSHUF_RESTRICT in,
                                             size_t n, size_t plane_stride) {
@@ -1200,7 +1321,7 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
                                               const uint8_t *NSHUF_RESTRICT in,
                                               size_t n, size_t plane_stride) {
@@ -1269,7 +1390,7 @@ static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_trans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
                                           const uint8_t *NSHUF_RESTRICT in,
                                           size_t n, size_t plane_stride) {
@@ -1287,10 +1408,10 @@ static void nshuf_trans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + 1 * plane_stride + i), _mm512_permutex2var_epi8(a0, idx1, a1));
     }
     if (i < n)
-        nshuf_trans_byte_2_avx2(out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride);
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_untrans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
                                             const uint8_t *NSHUF_RESTRICT in,
                                             size_t n, size_t plane_stride) {
@@ -1308,10 +1429,10 @@ static void nshuf_untrans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + i * 2 + 64), _mm512_permutex2var_epi8(b0, dec1, b1));
     }
     if (i < n)
-        nshuf_untrans_byte_2_avx2(out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride);
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_trans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
                                           const uint8_t *NSHUF_RESTRICT in,
                                           size_t n, size_t plane_stride) {
@@ -1337,10 +1458,10 @@ static void nshuf_trans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + 3 * plane_stride + i), _mm512_shuffle_i64x2(t23, u23, 0xee));
     }
     if (i < n)
-        nshuf_trans_byte_4_avx2(out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride);
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_untrans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
                                             const uint8_t *NSHUF_RESTRICT in,
                                             size_t n, size_t plane_stride) {
@@ -1366,10 +1487,10 @@ static void nshuf_untrans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + i * 4 + 64 * 3), _mm512_permutex2var_epi8(u01, dec1, u23));
     }
     if (i < n)
-        nshuf_untrans_byte_4_avx2(out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride);
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_trans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
                                           const uint8_t *NSHUF_RESTRICT in,
                                           size_t n, size_t plane_stride) {
@@ -1384,10 +1505,10 @@ static void nshuf_trans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
             _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
     }
     if (i < n)
-        nshuf_trans_byte_8_avx2(out + i, in + i * 8, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride);
 }
 
-NSHUF_TARGET("avx512vbmi,avx512vl,gfni")
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 static void nshuf_untrans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
                                             const uint8_t *NSHUF_RESTRICT in,
                                             size_t n, size_t plane_stride) {
@@ -1402,12 +1523,12 @@ static void nshuf_untrans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
             _mm512_storeu_si512((void *)(out + i * 8 + k * 64), _mm512_permutexvar_epi8(c_all, z[k]));
     }
     if (i < n)
-        nshuf_untrans_byte_8_avx2(out + i * 8, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_8, out + i * 8, in + i, n - i, plane_stride);
 }
 
 #undef NSHUF_AVX512_CALL_ALL
 
-static const struct neoshuf_ops neoshuf_ops_avx512vbmi_gfni = {
+NSHUF_OPS_DECL neoshuf_ops_avx512vbmi_gfni = {
     "avx512vbmi_gfni",
     0,
     nshuf_trans_bit_avx512vbmi_gfni,
@@ -1419,7 +1540,7 @@ static const struct neoshuf_ops neoshuf_ops_avx512vbmi_gfni = {
     nshuf_trans_byte_8_avx512vbmi,
     nshuf_untrans_byte_8_avx512vbmi
 };
-#endif /* NEOSHUF_HAVE_AVX512VBMI_GFNI */
+#endif /* NEOSHUF_EMIT_AVX512VBMI_GFNI */
 
 #define NEOSHUF_HAVE_X86 1
 #else

@@ -10,7 +10,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make -j4 check CC=${{ matrix.cc }}
+      - run: make -j4 check-multi-tu CC=${{ matrix.cc }}
       - run: make -j4 check-san CC=${{ matrix.cc }}
+
+  linux-x86-32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-multilib >/dev/null
+      - run: make -j4 check CC="gcc -m32"
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm
@@ -36,9 +44,20 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    defaults:
+      run:
+        shell: cmd
     steps:
       - uses: actions/checkout@v4
       - run: |
-          cl /nologo /O2 /W3 /Iinclude /Isrc src\neoshuf.c tests\test_neoshuf.c /Fe:test_neoshuf.exe
-          test_neoshuf.exe quick
-        shell: cmd
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
+          mkdir build
+          cl /nologo /O2 /W3 /DNEOSHUF_MULTI_TU /Iinclude /Isrc /c src\neoshuf.c /Fobuild\ || exit /b 1
+          cl /nologo /O2 /W3 /DNEOSHUF_MULTI_TU /arch:AVX2 /Iinclude /Isrc /c src\neoshuf_x86_avx2.c /Fobuild\ || exit /b 1
+          cl /nologo /O2 /W3 /DNEOSHUF_MULTI_TU /arch:AVX512 /Iinclude /Isrc /c src\neoshuf_x86_avx512.c /Fobuild\ || exit /b 1
+          cl /nologo /O2 /W3 /Iinclude /Isrc tests\test_neoshuf.c build\neoshuf.obj build\neoshuf_x86_avx2.obj build\neoshuf_x86_avx512.obj /Fe:build\test_neoshuf.exe || exit /b 1
+          build\test_neoshuf.exe quick

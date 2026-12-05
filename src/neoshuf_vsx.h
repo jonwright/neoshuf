@@ -12,11 +12,14 @@
 
 #include "neoshuf_internal.h"
 
-#if (defined(__powerpc64__) && defined(__LITTLE_ENDIAN__) && defined(__VSX__)) || \
-    defined(NEOSHUF_VSX_EMU)
+#if (defined(__powerpc64__) && defined(__LITTLE_ENDIAN__) && defined(__VSX__) && \
+     defined(__POWER8_VECTOR__)) || defined(NEOSHUF_VSX_EMU)
 
 #ifndef NEOSHUF_VSX_EMU
 #include <altivec.h>
+#undef vector
+#undef pixel
+#undef bool
 typedef __vector unsigned char  nshuf_v16u8;
 typedef __vector signed char    nshuf_v16i8;
 typedef __vector unsigned short nshuf_v8u16;

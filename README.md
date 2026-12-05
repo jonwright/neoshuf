@@ -20,11 +20,20 @@ Portable multi-architecture SIMD bitshuffle C library (`neoshuf_encode_block` / 
 
 ## Build & Test
 
+- **GCC / Clang / MinGW-w64 (single-TU runtime dispatch via target attributes):** compile `src/neoshuf.c` once (`make check`).
+- **MSVC (multi-TU runtime dispatch across SSE2, AVX2+GFNI, and AVX-512BW+VBMI+GFNI):** compile the three TUs with `-DNEOSHUF_MULTI_TU`:
+  ```bat
+  cl /O2 /DNEOSHUF_MULTI_TU /Iinclude /Isrc /c src\neoshuf.c
+  cl /O2 /DNEOSHUF_MULTI_TU /arch:AVX2 /Iinclude /Isrc /c src\neoshuf_x86_avx2.c
+  cl /O2 /DNEOSHUF_MULTI_TU /arch:AVX512 /Iinclude /Isrc /c src\neoshuf_x86_avx512.c
+  ```
+
 ```sh
 make check          # C89/C++98 header checks, differential tests (all CPU tiers), VSX emu tests
+make check-multi-tu # 3-TU runtime dispatch build + differential tests
 make check-san      # ASan + UBSan checks
 make check-ppc64le  # Freestanding Clang cross-compile for POWER8 & POWER9 ppc64le
-make check-win64    # Windows x64 cross-compile via MinGW-w64
+make check-win64    # Windows x64 single-TU & multi-TU cross-compile via MinGW-w64
 make bench          # Throughput comparison against ../pac-zstd/third_party/kcb if present
 ```
 

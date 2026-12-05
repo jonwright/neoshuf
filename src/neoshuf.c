@@ -1,5 +1,5 @@
 /*
- * Dispatcher and L1D strip-mining driver for bitshuf.
+ * Dispatcher and L1D strip-mining driver for neoshuf.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -9,6 +9,10 @@
 #include "neoshuf_x86.h"
 #include "neoshuf_neon.h"
 #include "neoshuf_vsx.h"
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 
 #ifndef NSHUF_STRIP_BYTES
 #define NSHUF_STRIP_BYTES 16384u
@@ -42,7 +46,7 @@ static const struct neoshuf_ops *const nshuf_tiers[] = {
 #define NSHUF_NUM_TIERS ((int)(sizeof(nshuf_tiers) / sizeof(nshuf_tiers[0])))
 
 #if NEOSHUF_HAVE_X86 && defined(_MSC_VER) && !defined(__clang__)
-#include <intrin.h>
+#include <string.h>
 static int nshuf_x86_cpuid_tier_supported(const char *name) {
     int info[4];
     unsigned long long xcr0 = 0;
@@ -50,26 +54,27 @@ static int nshuf_x86_cpuid_tier_supported(const char *name) {
     int max_leaf = info[0];
     if (max_leaf < 1) return 0;
     __cpuid(info, 1);
-    int has_sse2 = (info[3] >> 26) & 1;
+    int has_sse2    = (info[3] >> 26) & 1;
     int has_osxsave = (info[2] >> 27) & 1;
-    int has_avx = (info[2] >> 28) & 1;
+    int has_avx     = (info[2] >> 28) & 1;
     if (strcmp(name, "sse2") == 0) return has_sse2;
     if (has_osxsave && has_avx) xcr0 = _xgetbv(0);
-    int os_ymm = (xcr0 & 0x6) == 0x6;
-    int os_zmm = (xcr0 & 0xe6) == 0xe6;
-    int has_avx2 = 0, has_avx512bw = 0, has_avx512vl = 0, has_avx512vbmi = 0, has_gfni = 0;
+    int os_ymm = (xcr0 & 0x6ULL) == 0x6ULL;
+    int os_zmm = (xcr0 & 0xe6ULL) == 0xe6ULL;
+    int has_avx2 = 0, has_avx512bw = 0, has_avx512vbmi = 0, has_gfni = 0;
     if (max_leaf >= 7) {
         __cpuidex(info, 7, 0);
-        has_avx2       = os_ymm && ((info[1] >> 5) & 1);
-        has_avx512bw   = os_zmm && ((info[1] >> 30) & 1);
-        has_avx512vl   = os_zmm && ((info[1] >> 31) & 1);
-        has_avx512vbmi = os_zmm && ((info[2] >> 1) & 1);
+        has_avx2 = os_ymm && ((info[1] >> 5) & 1);
+        /* MSVC /arch:AVX512 enables F(16), DQ(17), CD(28), BW(30), VL(31). */
+        const unsigned avx512_base = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
+        has_avx512bw   = os_zmm && (((unsigned)info[1] & avx512_base) == avx512_base);
+        has_avx512vbmi = has_avx512bw && ((info[2] >> 1) & 1);
         has_gfni       = (info[2] >> 8) & 1;
     }
     if (strcmp(name, "avx2") == 0) return has_avx2;
     if (strcmp(name, "avx2_gfni") == 0) return has_avx2 && has_gfni;
-    if (strcmp(name, "avx512bw") == 0) return has_avx512bw && has_avx512vl;
-    if (strcmp(name, "avx512vbmi_gfni") == 0) return has_avx512bw && has_avx512vl && has_avx512vbmi && has_gfni;
+    if (strcmp(name, "avx512bw") == 0) return has_avx512bw;
+    if (strcmp(name, "avx512vbmi_gfni") == 0) return has_avx512vbmi && has_gfni;
     return 0;
 }
 #endif
@@ -90,7 +95,8 @@ static int nshuf_check_tier_supported(const struct neoshuf_ops *ops) {
     __builtin_cpu_init();
 #if NEOSHUF_HAVE_AVX512VBMI_GFNI
     if (ops == &neoshuf_ops_avx512vbmi_gfni)
-        return __builtin_cpu_supports("avx512vbmi") &&
+        return __builtin_cpu_supports("avx512bw") &&
+               __builtin_cpu_supports("avx512vbmi") &&
                __builtin_cpu_supports("avx512vl") &&
                __builtin_cpu_supports("gfni");
 #endif
@@ -128,15 +134,25 @@ static const struct neoshuf_ops *nshuf_select_best_ops(void) {
 }
 
 static const struct neoshuf_ops *nshuf_get_ops(void) {
-    static const struct neoshuf_ops *cached = NULL;
 #if defined(__GNUC__) || defined(__clang__)
+    static const struct neoshuf_ops *cached = NULL;
     const struct neoshuf_ops *ops = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
     if (NSHUF_UNLIKELY(!ops)) {
         ops = nshuf_select_best_ops();
         __atomic_store_n(&cached, ops, __ATOMIC_RELEASE);
     }
     return ops;
+#elif defined(_MSC_VER)
+    static void *volatile cached = NULL;
+    const struct neoshuf_ops *ops = (const struct neoshuf_ops *)cached;
+    if (NSHUF_UNLIKELY(!ops)) {
+        ops = nshuf_select_best_ops();
+        _InterlockedCompareExchangePointer(&cached, (void *)ops, NULL);
+        ops = (const struct neoshuf_ops *)cached;
+    }
+    return ops;
 #else
+    static const struct neoshuf_ops *cached = NULL;
     if (!cached)
         cached = nshuf_select_best_ops();
     return cached;
