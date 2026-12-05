@@ -167,16 +167,6 @@ NSHUF_INLINE void nshuf_store64(void *p, uint64_t v) { memcpy(p, &v, 8); }
 #define NSHUF_MM256_COMBINE(lo, hi) \
     _mm256_inserti128_si256(_mm256_castsi128_si256(lo), (hi), 1)
 
-NSHUF_INLINE uint64_t nshuf_mm_cvtsi128_u64(__m128i a) {
-#if defined(__x86_64__) || defined(_M_X64)
-    return (uint64_t)_mm_cvtsi128_si64(a);
-#else
-    uint64_t r;
-    _mm_storel_epi64((__m128i *)&r, a);
-    return r;
-#endif
-}
-
 /* =========================================================================
  * SSE2 kernels (baseline x86 / x86-64)
  * ========================================================================= */
@@ -970,6 +960,17 @@ NSHUF_OPS_DECL neoshuf_ops_avx2_gfni = {
  * AVX-512BW kernels (8x8 qword cache-line tiling + 512-bit 2/4B byte xpose)
  * ========================================================================= */
 #if NEOSHUF_EMIT_AVX512BW
+
+NSHUF_TARGET("avx512bw,avx512vl")
+NSHUF_INLINE uint64_t nshuf_mm_cvtsi128_u64(__m128i a) {
+#if defined(__x86_64__) || defined(_M_X64)
+    return (uint64_t)_mm_cvtsi128_si64(a);
+#else
+    uint64_t r;
+    _mm_storel_epi64((__m128i *)&r, a);
+    return r;
+#endif
+}
 
 NSHUF_TARGET("avx512bw,avx512vl")
 static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,

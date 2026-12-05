@@ -79,5 +79,6 @@ Single-core throughput (`GB/s`, encode / decode) across `elem_size` = 1, 2, 4, 8
 
 `neoshuf` is licensed under the MIT License — see [`LICENSE`](LICENSE).
 
+- Requested and funded by [jonwright](https://github.com/jonwright); implemented by gemini-neon.
 - Portions of [`src/neoshuf_x86.h`](src/neoshuf_x86.h) are derived from [`kalcutter/bitshuffle`](https://github.com/kalcutter/bitshuffle) (`kcb`, Copyright (c) 2023 Kal Conley, dual-licensed MIT OR Apache-2.0, used here under MIT).
 - Compatible with the wire format defined by [`kiyo-masui/bitshuffle`](https://github.com/kiyo-masui/bitshuffle) (Copyright (c) 2014 Kiyoshi Masui, MIT).

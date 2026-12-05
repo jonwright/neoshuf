@@ -136,7 +136,7 @@ static void nshuf_vsx_trans_bit_direct(uint8_t *NSHUF_RESTRICT out,
                                        size_t n, size_t plane_stride) {
     size_t i = 0;
     NSHUF_VSX_NO_UNROLL
-    for (; i + 128 <= n; i += 128) {
+    for (; n - i >= 128; i += 128) {
         nshuf_v16u8 v[8];
         for (size_t k = 0; k < 8; k++)
             v[k] = nshuf_vsx_ld(in + i + 16 * k);
@@ -145,15 +145,18 @@ static void nshuf_vsx_trans_bit_direct(uint8_t *NSHUF_RESTRICT out,
         for (size_t b = 0; b < 8; b++)
             nshuf_vsx_st(v[b], out + b * plane_stride + i / 8);
     }
-    const size_t p = n / 8;
+    const uint8_t *in_tail = in + i;
+    uint8_t *out_tail = out + i / 8;
+    const size_t rem_q = (n - i) / 8;
     NSHUF_VSX_NO_UNROLL
-    for (size_t q = i / 8; q < p; q++) {
+    for (size_t q = 0; q < rem_q; q++) {
         uint64_t a = 0;
         for (size_t k = 0; k < 8; k++)
-            a |= (uint64_t)in[q * 8 + k] << (8 * k);
+            a |= (uint64_t)in_tail[k] << (8 * k);
+        in_tail += 8;
         uint64_t x = nshuf_vsx_transpose8_u64(a);
         for (size_t b = 0; b < 8; b++)
-            out[b * plane_stride + q] = (uint8_t)(x >> (8 * b));
+            out_tail[b * plane_stride + q] = (uint8_t)(x >> (8 * b));
     }
 }
 
@@ -163,7 +166,7 @@ static void nshuf_vsx_untrans_bit_direct(uint8_t *NSHUF_RESTRICT out,
                                          size_t n, size_t plane_stride) {
     size_t i = 0;
     NSHUF_VSX_NO_UNROLL
-    for (; i + 128 <= n; i += 128) {
+    for (; n - i >= 128; i += 128) {
         nshuf_v16u8 v[8];
         for (size_t b = 0; b < 8; b++)
             v[b] = nshuf_vsx_ld(in + b * plane_stride + i / 8);
@@ -172,15 +175,18 @@ static void nshuf_vsx_untrans_bit_direct(uint8_t *NSHUF_RESTRICT out,
         for (size_t k = 0; k < 8; k++)
             nshuf_vsx_st(v[k], out + i + 16 * k);
     }
-    const size_t p = n / 8;
+    uint8_t *out_tail = out + i;
+    const uint8_t *in_tail = in + i / 8;
+    const size_t rem_q = (n - i) / 8;
     NSHUF_VSX_NO_UNROLL
-    for (size_t q = i / 8; q < p; q++) {
+    for (size_t q = 0; q < rem_q; q++) {
         uint64_t a = 0;
         for (size_t b = 0; b < 8; b++)
-            a |= (uint64_t)in[b * plane_stride + q] << (8 * b);
+            a |= (uint64_t)in_tail[b * plane_stride + q] << (8 * b);
         uint64_t x = nshuf_vsx_transpose8_u64(a);
         for (size_t k = 0; k < 8; k++)
-            out[q * 8 + k] = (uint8_t)(x >> (8 * k));
+            out_tail[k] = (uint8_t)(x >> (8 * k));
+        out_tail += 8;
     }
 }
 
@@ -191,7 +197,7 @@ static void nshuf_vsx_trans_bit_tiled(uint8_t *NSHUF_RESTRICT out,
                                       size_t n, size_t plane_stride) {
     NSHUF_ALIGN64 uint8_t tile[8][128];
     size_t i = 0;
-    for (; i + 1024 <= n; i += 1024) {
+    for (; n - i >= 1024; i += 1024) {
         nshuf_vsx_trans_bit_direct(&tile[0][0], in + i, 1024, 128);
         for (size_t b = 0; b < 8; b++)
             for (size_t c = 0; c < 128; c += 16)
@@ -207,7 +213,7 @@ static void nshuf_vsx_untrans_bit_tiled(uint8_t *NSHUF_RESTRICT out,
                                         size_t n, size_t plane_stride) {
     NSHUF_ALIGN64 uint8_t tile[8][128];
     size_t i = 0;
-    for (; i + 1024 <= n; i += 1024) {
+    for (; n - i >= 1024; i += 1024) {
         for (size_t b = 0; b < 8; b++)
             for (size_t c = 0; c < 128; c += 16)
                 nshuf_vsx_st(nshuf_vsx_ld(in + b * plane_stride + i / 8 + c), tile[b] + c);

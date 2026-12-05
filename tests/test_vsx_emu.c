@@ -22,7 +22,7 @@ typedef uint16_t nshuf_v8u16 __attribute__((vector_size(16)));
 typedef uint32_t nshuf_v4u32 __attribute__((vector_size(16)));
 
 static inline nshuf_v16u8 vec_xl(int off, const unsigned char *p) {
-    nshuf_v16u8 v;
+    nshuf_v16u8 v = {0};
     memcpy(&v, p + off, 16);
     return v;
 }
@@ -32,13 +32,13 @@ static inline void vec_xst(nshuf_v16u8 v, int off, unsigned char *p) {
 }
 
 static inline nshuf_v16u8 emu_splats_u8(unsigned char x) {
-    nshuf_v16u8 v;
+    nshuf_v16u8 v = {0};
     for (int i = 0; i < 16; i++) v[i] = x;
     return v;
 }
 
 static inline nshuf_v8u16 emu_splats_u16(unsigned short x) {
-    nshuf_v8u16 v;
+    nshuf_v8u16 v = {0};
     for (int i = 0; i < 8; i++) v[i] = x;
     return v;
 }
@@ -48,13 +48,13 @@ static inline nshuf_v8u16 emu_splats_u16(unsigned short x) {
     unsigned short: emu_splats_u16)(x)
 
 static inline nshuf_v16u8 vec_sl_u8(nshuf_v16u8 a, nshuf_v16u8 s) {
-    nshuf_v16u8 r;
+    nshuf_v16u8 r = {0};
     for (int i = 0; i < 16; i++) r[i] = (uint8_t)(a[i] << (s[i] & 7u));
     return r;
 }
 
 static inline nshuf_v8u16 vec_sl_u16(nshuf_v8u16 a, nshuf_v8u16 s) {
-    nshuf_v8u16 r;
+    nshuf_v8u16 r = {0};
     for (int i = 0; i < 8; i++) r[i] = (uint16_t)(a[i] << (s[i] & 15u));
     return r;
 }
@@ -64,13 +64,13 @@ static inline nshuf_v8u16 vec_sl_u16(nshuf_v8u16 a, nshuf_v8u16 s) {
     nshuf_v8u16: vec_sl_u16)(a, s)
 
 static inline nshuf_v16u8 vec_sr_u8(nshuf_v16u8 a, nshuf_v16u8 s) {
-    nshuf_v16u8 r;
+    nshuf_v16u8 r = {0};
     for (int i = 0; i < 16; i++) r[i] = (uint8_t)(a[i] >> (s[i] & 7u));
     return r;
 }
 
 static inline nshuf_v8u16 vec_sr_u16(nshuf_v8u16 a, nshuf_v8u16 s) {
-    nshuf_v8u16 r;
+    nshuf_v8u16 r = {0};
     for (int i = 0; i < 8; i++) r[i] = (uint16_t)(a[i] >> (s[i] & 15u));
     return r;
 }
@@ -92,7 +92,7 @@ static inline nshuf_v8u16 vec_sel_u16(nshuf_v8u16 a, nshuf_v8u16 b, nshuf_v8u16 
     nshuf_v8u16: vec_sel_u16)(a, b, m)
 
 static inline nshuf_v16u8 vec_pack(nshuf_v8u16 a, nshuf_v8u16 b) {
-    nshuf_v16u8 r;
+    nshuf_v16u8 r = {0};
     for (int i = 0; i < 8; i++) {
         r[i]     = (uint8_t)(a[i] & 0xffu);
         r[i + 8] = (uint8_t)(b[i] & 0xffu);
@@ -102,29 +102,29 @@ static inline nshuf_v16u8 vec_pack(nshuf_v8u16 a, nshuf_v8u16 b) {
 
 /* On little-endian POWER (vupklsb / vupkhsb): unpackh -> elements 0..7, unpackl -> 8..15 */
 static inline nshuf_v8u16 vec_unpackh(nshuf_v16i8 a) {
-    nshuf_v8u16 r;
+    nshuf_v8u16 r = {0};
     for (int i = 0; i < 8; i++) r[i] = (uint16_t)(int16_t)a[i];
     return r;
 }
 
 static inline nshuf_v8u16 vec_unpackl(nshuf_v16i8 a) {
-    nshuf_v8u16 r;
+    nshuf_v8u16 r = {0};
     for (int i = 0; i < 8; i++) r[i] = (uint16_t)(int16_t)a[i + 8];
     return r;
 }
 
 static inline nshuf_v16u8 vec_mergeh_u8(nshuf_v16u8 a, nshuf_v16u8 b) {
-    nshuf_v16u8 r;
+    nshuf_v16u8 r = {0};
     for (int i = 0; i < 8; i++) { r[2 * i] = a[i]; r[2 * i + 1] = b[i]; }
     return r;
 }
 static inline nshuf_v8u16 vec_mergeh_u16(nshuf_v8u16 a, nshuf_v8u16 b) {
-    nshuf_v8u16 r;
+    nshuf_v8u16 r = {0};
     for (int i = 0; i < 4; i++) { r[2 * i] = a[i]; r[2 * i + 1] = b[i]; }
     return r;
 }
 static inline nshuf_v4u32 vec_mergeh_u32(nshuf_v4u32 a, nshuf_v4u32 b) {
-    nshuf_v4u32 r;
+    nshuf_v4u32 r = {0};
     for (int i = 0; i < 2; i++) { r[2 * i] = a[i]; r[2 * i + 1] = b[i]; }
     return r;
 }
@@ -134,17 +134,17 @@ static inline nshuf_v4u32 vec_mergeh_u32(nshuf_v4u32 a, nshuf_v4u32 b) {
     nshuf_v4u32: vec_mergeh_u32)(a, b)
 
 static inline nshuf_v16u8 vec_mergel_u8(nshuf_v16u8 a, nshuf_v16u8 b) {
-    nshuf_v16u8 r;
+    nshuf_v16u8 r = {0};
     for (int i = 0; i < 8; i++) { r[2 * i] = a[i + 8]; r[2 * i + 1] = b[i + 8]; }
     return r;
 }
 static inline nshuf_v8u16 vec_mergel_u16(nshuf_v8u16 a, nshuf_v8u16 b) {
-    nshuf_v8u16 r;
+    nshuf_v8u16 r = {0};
     for (int i = 0; i < 4; i++) { r[2 * i] = a[i + 4]; r[2 * i + 1] = b[i + 4]; }
     return r;
 }
 static inline nshuf_v4u32 vec_mergel_u32(nshuf_v4u32 a, nshuf_v4u32 b) {
-    nshuf_v4u32 r;
+    nshuf_v4u32 r = {0};
     for (int i = 0; i < 2; i++) { r[2 * i] = a[i + 2]; r[2 * i + 1] = b[i + 2]; }
     return r;
 }

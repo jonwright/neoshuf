@@ -1,10 +1,7 @@
 MIT License
 
-Copyright (c) 2026 neoshuf contributors (gemini-neon)
-
-Portions of src/neoshuf_x86.h are derived from kalcutter/bitshuffle:
+Copyright (c) 2026 jonwright and neoshuf contributors (gemini-neon)
 Copyright (c) 2023 Kal Conley
-(licensed under MIT OR Apache-2.0; used here under the MIT license)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
