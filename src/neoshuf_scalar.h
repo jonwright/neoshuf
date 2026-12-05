@@ -29,6 +29,7 @@ static inline void nshuf_trans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
         uint64_t a;
         memcpy(&a, in + i * 8, 8);
         uint64_t x = nshuf_transpose8_u64(a);
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             out[b * plane_stride + i] = (uint8_t)(x >> (8 * b));
     }
@@ -40,6 +41,7 @@ static inline void nshuf_untrans_bit_scalar(uint8_t *NSHUF_RESTRICT out,
     const size_t p = n / 8;
     for (size_t i = 0; i < p; i++) {
         uint64_t a = 0;
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             a |= (uint64_t)in[b * plane_stride + i] << (8 * b);
         uint64_t x = nshuf_transpose8_u64(a);
@@ -90,17 +92,21 @@ static inline void nshuf_untrans_byte_4_scalar(uint8_t *NSHUF_RESTRICT out,
 static inline void nshuf_trans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
                                       const uint8_t *NSHUF_RESTRICT in,
                                       size_t n, size_t plane_stride) {
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++) {
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             out[b * plane_stride + i] = in[8 * i + b];
+    }
 }
 
 static inline void nshuf_untrans_byte_8_scalar(uint8_t *NSHUF_RESTRICT out,
                                         const uint8_t *NSHUF_RESTRICT in,
                                         size_t n, size_t plane_stride) {
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++) {
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             out[8 * i + b] = in[b * plane_stride + i];
+    }
 }
 
 NSHUF_INLINE void nshuf_encode_generic(uint8_t *NSHUF_RESTRICT out,
@@ -110,11 +116,13 @@ NSHUF_INLINE void nshuf_encode_generic(uint8_t *NSHUF_RESTRICT out,
     for (size_t off = 0; off < size; off += 8) {
         for (size_t b = 0; b < elem_size; b++) {
             uint8_t buf[8];
+            NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++)
                 buf[k] = in[(off + k) * elem_size + b];
             uint64_t a;
             memcpy(&a, buf, 8);
             uint64_t x = nshuf_transpose8_u64(a);
+            NSHUF_UNROLL(8)
             for (size_t bit = 0; bit < 8; bit++)
                 out[(b * 8 + bit) * p + off / 8] = (uint8_t)(x >> (8 * bit));
         }
@@ -128,9 +136,11 @@ NSHUF_INLINE void nshuf_decode_generic(uint8_t *NSHUF_RESTRICT out,
     for (size_t off = 0; off < size; off += 8) {
         for (size_t b = 0; b < elem_size; b++) {
             uint64_t a = 0;
+            NSHUF_UNROLL(8)
             for (size_t bit = 0; bit < 8; bit++)
                 a |= (uint64_t)in[(b * 8 + bit) * p + off / 8] << (8 * bit);
             uint64_t x = nshuf_transpose8_u64(a);
+            NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++)
                 out[(off + k) * elem_size + b] = (uint8_t)(x >> (8 * k));
         }

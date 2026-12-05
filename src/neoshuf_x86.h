@@ -181,6 +181,7 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
     for (; i + 2 <= p; i += 2) {
         __m128i u = _mm_loadu_si128((const __m128i *)(in + i * 8));
         nshuf_store16(out + 7 * plane_stride + i, (uint16_t)_mm_movemask_epi8(u));
+        NSHUF_UNROLL(7)
         for (int b = 6; b >= 0; b--) {
             NSHUF_X86_OPT_BARRIER(u);
             u = _mm_add_epi8(u, u);
@@ -190,6 +191,7 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
     for (; i < p; i++) {
         __m128i u = _mm_loadl_epi64((const __m128i *)(in + i * 8));
         out[7 * plane_stride + i] = (uint8_t)_mm_movemask_epi8(u);
+        NSHUF_UNROLL(7)
         for (int b = 6; b >= 0; b--) {
             NSHUF_X86_OPT_BARRIER(u);
             u = _mm_add_epi8(u, u);
@@ -208,6 +210,7 @@ static void nshuf_trans_bit_sse2(uint8_t *NSHUF_RESTRICT out,
         size_t i = 0;
         for (; i + 128 <= n; i += 128) {
             nshuf_trans_bit_sse2_block(&tile[0][0], in + i, 128, 16);
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
                 _mm_storeu_si128((__m128i *)(out + b * plane_stride + i / 8),
                                  _mm_load_si128((const __m128i *)tile[b]));
@@ -507,12 +510,14 @@ static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
             for (size_t k = 0; k < 16; k++) {
                 __m256i u = _mm256_loadu_si256((const __m256i *)(in + (i + k * 4) * 8));
                 tile[7][k] = (uint32_t)_mm256_movemask_epi8(u);
+                NSHUF_UNROLL(7)
                 for (int b = 6; b >= 0; b--) {
                     NSHUF_X86_OPT_BARRIER(u);
                     u = _mm256_add_epi8(u, u);
                     tile[b][k] = (uint32_t)_mm256_movemask_epi8(u);
                 }
             }
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++) {
                 const __m256i *src = (const __m256i *)tile[b];
                 _mm256_storeu_si256((__m256i *)(out + b * plane_stride + i),      _mm256_load_si256(src));
@@ -523,6 +528,7 @@ static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
     for (; i + 4 <= p; i += 4) {
         __m256i u = _mm256_loadu_si256((const __m256i *)(in + i * 8));
         nshuf_store32(out + 7 * plane_stride + i, (uint32_t)_mm256_movemask_epi8(u));
+        NSHUF_UNROLL(7)
         for (int b = 6; b >= 0; b--) {
             NSHUF_X86_OPT_BARRIER(u);
             u = _mm256_add_epi8(u, u);
@@ -547,6 +553,7 @@ static void nshuf_untrans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
     if (p >= 64) {
         NSHUF_ALIGN64 uint64_t tile[8][8];
         for (; i + 64 <= p; i += 64) {
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++) {
                 __m256i lo = _mm256_loadu_si256((const __m256i *)(in + b * plane_stride + i));
                 __m256i hi = _mm256_loadu_si256((const __m256i *)(in + b * plane_stride + i + 32));
@@ -824,9 +831,11 @@ static void nshuf_trans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
     if (p >= 64) {
         NSHUF_ALIGN64 uint8_t tile[8][64];
         for (; i + 64 <= p; i += 64) {
+            NSHUF_UNROLL(2)
             for (size_t half = 0; half < 2; half++) {
                 const uint8_t *src = in + (i + half * 32) * 8;
                 __m256i s[8];
+                NSHUF_UNROLL(8)
                 for (size_t k = 0; k < 8; k++) {
                     const __m256i a = _mm256_loadu_si256((const __m256i *)(src + k * 32));
                     const __m256i u = _mm256_gf2p8affine_epi64_epi8(i8, _mm256_shuffle_epi8(a, bswap64), 0);
@@ -869,6 +878,7 @@ static void nshuf_trans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
                 _mm256_store_si256((__m256i *)&tile[6][off], _mm256_shuffle_epi8(p6, fix));
                 _mm256_store_si256((__m256i *)&tile[7][off], _mm256_shuffle_epi8(p7, fix));
             }
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++) {
                 _mm256_storeu_si256((__m256i *)(out + b * plane_stride + i),
                                     _mm256_load_si256((const __m256i *)&tile[b][0]));
@@ -894,12 +904,14 @@ static void nshuf_untrans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
         for (; i + 64 <= p; i += 64) {
             /* Load reversed planes into tile[0..7] or directly reverse order in register:
                using p[7..0] eliminates bswap64 before gf2p8affineqb! */
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++) {
                 _mm256_store_si256((__m256i *)&tile[7 - b][0],
                                    _mm256_loadu_si256((const __m256i *)(in + b * plane_stride + i)));
                 _mm256_store_si256((__m256i *)&tile[7 - b][32],
                                    _mm256_loadu_si256((const __m256i *)(in + b * plane_stride + i + 32)));
             }
+            NSHUF_UNROLL(2)
             for (size_t half = 0; half < 2; half++) {
                 const size_t off = half * 32;
                 const __m256i a0 = _mm256_load_si256((const __m256i *)&tile[0][off]);
@@ -989,6 +1001,7 @@ static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
     if (p >= 64) {
         NSHUF_ALIGN64 uint64_t tile[8][8];
         for (; i + 64 <= p; i += 64) {
+            NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++) {
                 const __m512i a = _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8));
                 tile[0][k] = (uint64_t)_mm512_test_epi8_mask(a, c0);
@@ -1000,6 +1013,7 @@ static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
                 tile[6][k] = (uint64_t)_mm512_test_epi8_mask(a, c6);
                 tile[7][k] = (uint64_t)_mm512_movepi8_mask(a);
             }
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
                 _mm512_storeu_si512((void *)(out + b * plane_stride + i),
                                     _mm512_load_si512((const void *)tile[b]));
@@ -1060,9 +1074,11 @@ static void nshuf_untrans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
     if (p >= 64) {
         NSHUF_ALIGN64 uint64_t tile[8][8];
         for (; i + 64 <= p; i += 64) {
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
                 _mm512_store_si512((void *)tile[b],
                                    _mm512_loadu_si512((const void *)(in + b * plane_stride + i)));
+            NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++) {
                 __m512i u = _mm512_maskz_mov_epi8((__mmask64)tile[0][k], c0);
                 u = nshuf_mask_add_epi8(u, (__mmask64)tile[1][k], u, c1);
@@ -1291,12 +1307,14 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
 
     for (; i + 64 <= p; i += 64) {
         __m512i z[8];
+        NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++) {
             const __m512i a = _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8));
             const __m512i u = _mm512_gf2p8affine_epi64_epi8(i8, _mm512_shuffle_epi8(a, bswap64), 0);
             z[k] = _mm512_permutexvar_epi8(c_all, u);
         }
         nshuf_transpose_8x8_u64_avx512(z);
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
     }
@@ -1306,6 +1324,7 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
         const __m512i z = _mm512_permutexvar_epi8(c_all, u);
         NSHUF_ALIGN64 uint64_t q[8];
         _mm512_store_si512((void *)q, z);
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             nshuf_store64(out + b * plane_stride + i, q[b]);
     }
@@ -1316,6 +1335,7 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
         const __m512i z = _mm512_permutexvar_epi8(c_all, u);
         NSHUF_ALIGN64 uint64_t q[8];
         _mm512_store_si512((void *)q, z);
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             _mm_mask_storeu_epi8(out + b * plane_stride + i, km,
                                  _mm_set_epi64x(0, (long long)q[b]));
@@ -1337,9 +1357,11 @@ static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
 
     for (; i + 64 <= p; i += 64) {
         __m512i z[8];
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             z[b] = _mm512_loadu_si512((const void *)(in + b * plane_stride + i));
         nshuf_transpose_8x8_u64_avx512(z);
+        NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++) {
             const __m512i u = _mm512_permutexvar_epi8(c_dec, z[k]);
             _mm512_storeu_si512((void *)(out + (i + k * 8) * 8),
@@ -1499,9 +1521,11 @@ static void nshuf_trans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
         __m512i z[8];
+        NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++)
             z[k] = _mm512_permutexvar_epi8(c_all, _mm512_loadu_si512((const void *)(in + i * 8 + k * 64)));
         nshuf_transpose_8x8_u64_avx512(z);
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
     }
@@ -1517,9 +1541,11 @@ static void nshuf_untrans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
         __m512i z[8];
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             z[b] = _mm512_loadu_si512((const void *)(in + b * plane_stride + i));
         nshuf_transpose_8x8_u64_avx512(z);
+        NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++)
             _mm512_storeu_si512((void *)(out + i * 8 + k * 64), _mm512_permutexvar_epi8(c_all, z[k]));
     }

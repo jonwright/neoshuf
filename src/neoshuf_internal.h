@@ -31,6 +31,24 @@
 #define NSHUF_UNLIKELY(x) (x)
 #endif
 
+#if defined(__clang__)
+#define NSHUF_UNROLL(n) _Pragma("clang loop unroll(full)")
+#define NSHUF_NO_UNROLL _Pragma("clang loop unroll(disable)")
+#elif defined(__GNUC__) && __GNUC__ >= 8
+#define NSHUF_PRAGMA_STR_(x) _Pragma(#x)
+#define NSHUF_PRAGMA_(x) NSHUF_PRAGMA_STR_(x)
+#define NSHUF_UNROLL(n) NSHUF_PRAGMA_(GCC unroll n)
+#define NSHUF_NO_UNROLL _Pragma("GCC unroll 1")
+#elif defined(__INTEL_COMPILER) || defined(__ICC)
+#define NSHUF_PRAGMA_STR_(x) _Pragma(#x)
+#define NSHUF_PRAGMA_(x) NSHUF_PRAGMA_STR_(x)
+#define NSHUF_UNROLL(n) NSHUF_PRAGMA_(unroll(n))
+#define NSHUF_NO_UNROLL _Pragma("nounroll")
+#else
+#define NSHUF_UNROLL(n)
+#define NSHUF_NO_UNROLL
+#endif
+
 #if defined(_MSC_VER) && !defined(__clang__)
 #define NSHUF_RESTRICT __restrict
 #else

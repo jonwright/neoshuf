@@ -125,6 +125,7 @@ static int nshuf_check_tier_supported(const struct neoshuf_ops *ops) {
     return 0;
 }
 
+NSHUF_NOINLINE
 static const struct neoshuf_ops *nshuf_select_best_ops(void) {
     for (int t = 0; t < NSHUF_NUM_TIERS; t++) {
         if (nshuf_check_tier_supported(nshuf_tiers[t]))
@@ -133,7 +134,7 @@ static const struct neoshuf_ops *nshuf_select_best_ops(void) {
     return &neoshuf_ops_scalar;
 }
 
-static const struct neoshuf_ops *nshuf_get_ops(void) {
+NSHUF_INLINE const struct neoshuf_ops *nshuf_get_ops(void) {
 #if defined(__GNUC__) || defined(__clang__)
     static const struct neoshuf_ops *cached = NULL;
     const struct neoshuf_ops *ops = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);

@@ -80,10 +80,12 @@ static void nshuf_trans_bit_neon(uint8_t *NSHUF_RESTRICT out,
         size_t i = 0;
         for (;;) {
             uint8x16_t v[8];
+            NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++)
                 v[k] = vld1q_u8(in + i + 16 * k);
             nshuf_neon_deinterleave_8(v);
             nshuf_neon_transpose_bits_8x8(v);
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
                 vst1q_u8(out + b * plane_stride + i / 8, v[b]);
             i += 128;
@@ -104,10 +106,12 @@ static void nshuf_untrans_bit_neon(uint8_t *NSHUF_RESTRICT out,
         size_t i = 0;
         for (;;) {
             uint8x16_t v[8];
+            NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
                 v[b] = vld1q_u8(in + b * plane_stride + i / 8);
             nshuf_neon_transpose_bits_8x8(v);
             nshuf_neon_interleave_8(v);
+            NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++)
                 vst1q_u8(out + i + 16 * k, v[k]);
             i += 128;
@@ -177,12 +181,15 @@ static void nshuf_trans_byte_4_neon(uint8_t *NSHUF_RESTRICT out,
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         uint8x16x4_t a = vld4q_u8(in + 4 * i);
+        NSHUF_UNROLL(4)
         for (size_t b = 0; b < 4; b++)
             vst1q_u8(out + b * plane_stride + i, a.val[b]);
     }
-    for (; i < n; i++)
+    for (; i < n; i++) {
+        NSHUF_UNROLL(4)
         for (size_t b = 0; b < 4; b++)
             out[b * plane_stride + i] = in[4 * i + b];
+    }
 }
 
 static void nshuf_untrans_byte_4_neon(uint8_t *NSHUF_RESTRICT out,
@@ -196,9 +203,11 @@ static void nshuf_untrans_byte_4_neon(uint8_t *NSHUF_RESTRICT out,
                            vld1q_u8(in + 3 * plane_stride + i)}};
         vst4q_u8(out + 4 * i, a);
     }
-    for (; i < n; i++)
+    for (; i < n; i++) {
+        NSHUF_UNROLL(4)
         for (size_t b = 0; b < 4; b++)
             out[4 * i + b] = in[b * plane_stride + i];
+    }
 }
 
 static void nshuf_trans_byte_8_neon(uint8_t *NSHUF_RESTRICT out,
@@ -207,15 +216,19 @@ static void nshuf_trans_byte_8_neon(uint8_t *NSHUF_RESTRICT out,
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         uint8x16_t v[8];
+        NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++)
             v[k] = vld1q_u8(in + 8 * i + 16 * k);
         nshuf_neon_deinterleave_8(v);
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             vst1q_u8(out + b * plane_stride + i, v[b]);
     }
-    for (; i < n; i++)
+    for (; i < n; i++) {
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             out[b * plane_stride + i] = in[8 * i + b];
+    }
 }
 
 static void nshuf_untrans_byte_8_neon(uint8_t *NSHUF_RESTRICT out,
@@ -224,15 +237,19 @@ static void nshuf_untrans_byte_8_neon(uint8_t *NSHUF_RESTRICT out,
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         uint8x16_t v[8];
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             v[b] = vld1q_u8(in + b * plane_stride + i);
         nshuf_neon_interleave_8(v);
+        NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++)
             vst1q_u8(out + 8 * i + 16 * k, v[k]);
     }
-    for (; i < n; i++)
+    for (; i < n; i++) {
+        NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             out[8 * i + b] = in[b * plane_stride + i];
+    }
 }
 
 #undef NSHUF_NEON_SWAP
