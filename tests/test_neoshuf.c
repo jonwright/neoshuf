@@ -1,5 +1,5 @@
 /*
- * Exhaustive differential test suite for bitshuf across all supported CPU tiers.
+ * Exhaustive differential test suite for neoshuf across all supported CPU tiers.
  * Compares against both scalar reference and optional kcb reference (-DHAVE_KCB_REF).
  *
  * SPDX-License-Identifier: MIT

@@ -1,5 +1,5 @@
 /*
- * Throughput benchmark: bitshuf (all supported tiers) vs kcb reference.
+ * Throughput benchmark: neoshuf (all supported tiers) vs kcb reference.
  * Measures 64 MiB warm-cache encode and decode GB/s across block sizes and dtypes.
  *
  * SPDX-License-Identifier: MIT

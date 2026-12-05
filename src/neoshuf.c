@@ -147,7 +147,12 @@ static const struct neoshuf_ops *nshuf_get_ops(void) {
     const struct neoshuf_ops *ops = (const struct neoshuf_ops *)cached;
     if (NSHUF_UNLIKELY(!ops)) {
         ops = nshuf_select_best_ops();
-        _InterlockedCompareExchangePointer(&cached, (void *)ops, NULL);
+#if defined(_M_X64) || defined(_M_ARM64)
+        (void)_InterlockedCompareExchangePointer(&cached, (void *)ops, NULL);
+#else
+        (void)_InterlockedCompareExchange((volatile long *)&cached,
+                                          (long)(uintptr_t)ops, 0);
+#endif
         ops = (const struct neoshuf_ops *)cached;
     }
     return ops;
