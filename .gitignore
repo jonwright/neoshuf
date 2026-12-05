@@ -1,0 +1,9 @@
+build/
+build-*/
+*.o
+*.so
+*.a
+*.dll
+*.exe
+*.s
+.DS_Store

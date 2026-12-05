@@ -1,0 +1,44 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j4 check CC=${{ matrix.cc }}
+      - run: make -j4 check-san CC=${{ matrix.cc }}
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j4 check
+
+  macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j4 check
+
+  linux-ppc64le:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - run: |
+          docker run --rm --platform linux/ppc64le -v "$PWD":/w -w /w debian:bookworm bash -c "
+            apt-get update -qq && apt-get install -y -qq build-essential >/dev/null &&
+            make -j4 CFLAGS='-O3 -mcpu=power9 -Wall -Wextra -Werror' check"
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cl /nologo /O2 /W3 /Iinclude /Isrc src\neoshuf.c tests\test_neoshuf.c /Fe:test_neoshuf.exe
+          test_neoshuf.exe quick
+        shell: cmd
