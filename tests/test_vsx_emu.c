@@ -19,7 +19,11 @@
 typedef uint8_t  nshuf_v16u8 __attribute__((vector_size(16)));
 typedef int8_t   nshuf_v16i8 __attribute__((vector_size(16)));
 typedef uint16_t nshuf_v8u16 __attribute__((vector_size(16)));
+typedef int16_t  nshuf_v8i16 __attribute__((vector_size(16)));
 typedef uint32_t nshuf_v4u32 __attribute__((vector_size(16)));
+typedef int32_t  nshuf_v4i32 __attribute__((vector_size(16)));
+typedef uint64_t nshuf_v2u64 __attribute__((vector_size(16)));
+typedef int64_t  nshuf_v2i64 __attribute__((vector_size(16)));
 
 static inline nshuf_v16u8 vec_xl(int off, const unsigned char *p) {
     nshuf_v16u8 v = {0};
@@ -47,9 +51,21 @@ static inline nshuf_v8u16 emu_splats_u16(unsigned short x) {
     return v;
 }
 
+static inline nshuf_v4u32 emu_splats_u32(unsigned int x) {
+    nshuf_v4u32 v = {x, x, x, x};
+    return v;
+}
+
+static inline nshuf_v2u64 emu_splats_u64(unsigned long long x) {
+    nshuf_v2u64 v = {x, x};
+    return v;
+}
+
 #define vec_splats(x) _Generic((x), \
     unsigned char:  emu_splats_u8,  \
-    unsigned short: emu_splats_u16)(x)
+    unsigned short: emu_splats_u16, \
+    unsigned int:   emu_splats_u32, \
+    unsigned long long: emu_splats_u64)(x)
 
 static inline nshuf_v16u8 vec_sl_u8(nshuf_v16u8 a, nshuf_v16u8 s) {
     uint8_t t[16];
@@ -185,35 +201,52 @@ static inline nshuf_v4u32 vec_mergel_u32(nshuf_v4u32 a, nshuf_v4u32 b) {
 
 #include "../src/neoshuf_vsx.h"
 
+/* zz = 0: plain kernels; zz = 1: centre + zigzag twins with `center`. */
 static void run_strip_encode(const struct neoshuf_ops *ops, uint8_t *out,
-                             const uint8_t *in, size_t size, size_t es) {
+                             const uint8_t *in, size_t size, size_t es,
+                             int zz, uint64_t center) {
     const size_t p_full = size / 8;
     if (es == 1) {
-        ops->trans_bit(out, in, size, p_full);
+        if (zz) ops->trans_bit_zz(out, in, size, p_full, center);
+        else    ops->trans_bit(out, in, size, p_full);
         return;
     }
     uint8_t *scr = (uint8_t *)malloc(size * es);
-    if (es == 2)      ops->trans_byte_2(scr, in, size, size);
-    else if (es == 4) ops->trans_byte_4(scr, in, size, size);
-    else if (es == 8) ops->trans_byte_8(scr, in, size, size);
+    if (zz) {
+        if (es == 2)      ops->trans_byte_2_zz(scr, in, size, size, center);
+        else if (es == 4) ops->trans_byte_4_zz(scr, in, size, size, center);
+        else if (es == 8) ops->trans_byte_8_zz(scr, in, size, size, center);
+    } else {
+        if (es == 2)      ops->trans_byte_2(scr, in, size, size);
+        else if (es == 4) ops->trans_byte_4(scr, in, size, size);
+        else if (es == 8) ops->trans_byte_8(scr, in, size, size);
+    }
     for (size_t b = 0; b < es; b++)
         ops->trans_bit(out + b * size, scr + b * size, size, p_full);
     free(scr);
 }
 
 static void run_strip_decode(const struct neoshuf_ops *ops, uint8_t *out,
-                             const uint8_t *in, size_t size, size_t es) {
+                             const uint8_t *in, size_t size, size_t es,
+                             int zz, uint64_t center) {
     const size_t p_full = size / 8;
     if (es == 1) {
-        ops->untrans_bit(out, in, size, p_full);
+        if (zz) ops->untrans_bit_zz(out, in, size, p_full, center);
+        else    ops->untrans_bit(out, in, size, p_full);
         return;
     }
     uint8_t *scr = (uint8_t *)malloc(size * es);
     for (size_t b = 0; b < es; b++)
         ops->untrans_bit(scr + b * size, in + b * size, size, p_full);
-    if (es == 2)      ops->untrans_byte_2(out, scr, size, size);
-    else if (es == 4) ops->untrans_byte_4(out, scr, size, size);
-    else if (es == 8) ops->untrans_byte_8(out, scr, size, size);
+    if (zz) {
+        if (es == 2)      ops->untrans_byte_2_zz(out, scr, size, size, center);
+        else if (es == 4) ops->untrans_byte_4_zz(out, scr, size, size, center);
+        else if (es == 8) ops->untrans_byte_8_zz(out, scr, size, size, center);
+    } else {
+        if (es == 2)      ops->untrans_byte_2(out, scr, size, size);
+        else if (es == 4) ops->untrans_byte_4(out, scr, size, size);
+        else if (es == 8) ops->untrans_byte_8(out, scr, size, size);
+    }
     free(scr);
 }
 
@@ -223,6 +256,11 @@ int main(void) {
        and non-128-multiple sizes (hits <128 scalar tail). */
     static const size_t sizes[] = {
         0, 8, 16, 24, 120, 128, 136, 520, 1024, 2056, 4096, 8192, 32768, 33792, 65536
+    };
+    /* zz = 0 is the plain transform; the others exercise centre + zigzag. */
+    static const struct { int zz; uint64_t center; } modes[] = {
+        {0, 0}, {1, 0}, {1, ~0ULL}, {1, 0x7f7f7f7f7f7f7f7fULL},
+        {1, 0x8080808080808080ULL}, {1, 0x0123456789abcdefULL}
     };
     size_t checks = 0;
     uint64_t rng = 0xfeedfacecafebeefULL;
@@ -241,21 +279,27 @@ int main(void) {
                 rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
                 in[i] = (uint8_t)rng;
             }
-            run_strip_encode(&neoshuf_ops_vsx, vo, in, sz, es);
-            run_strip_encode(&neoshuf_ops_scalar, so, in, sz, es);
-            if (bytes > 0 && memcmp(vo, so, bytes) != 0) {
-                fprintf(stderr, "FAIL: VSX emu encode mismatch sz=%zu es=%zu\n", sz, es);
-                return 1;
+            for (size_t mi = 0; mi < sizeof(modes) / sizeof(modes[0]); mi++) {
+                const int zz = modes[mi].zz;
+                const uint64_t c = modes[mi].center;
+                run_strip_encode(&neoshuf_ops_vsx, vo, in, sz, es, zz, c);
+                run_strip_encode(&neoshuf_ops_scalar, so, in, sz, es, zz, c);
+                if (bytes > 0 && memcmp(vo, so, bytes) != 0) {
+                    fprintf(stderr, "FAIL: VSX emu encode mismatch sz=%zu es=%zu zz=%d c=%llx\n",
+                            sz, es, zz, (unsigned long long)c);
+                    return 1;
+                }
+                run_strip_decode(&neoshuf_ops_vsx, vd, vo, sz, es, zz, c);
+                if (bytes > 0 && memcmp(vd, in, bytes) != 0) {
+                    fprintf(stderr, "FAIL: VSX emu decode mismatch sz=%zu es=%zu zz=%d c=%llx\n",
+                            sz, es, zz, (unsigned long long)c);
+                    return 1;
+                }
+                checks++;
             }
-            run_strip_decode(&neoshuf_ops_vsx, vd, vo, sz, es);
-            if (bytes > 0 && memcmp(vd, in, bytes) != 0) {
-                fprintf(stderr, "FAIL: VSX emu decode mismatch sz=%zu es=%zu\n", sz, es);
-                return 1;
-            }
-            checks++;
             free(in); free(vo); free(so); free(vd);
         }
     }
-    printf("VSX emulation PASS (%zu checks, including 4K-tiled & direct paths)\n", checks);
+    printf("VSX emulation PASS (%zu checks, plain and centre+zigzag, including 4K-tiled & direct paths)\n", checks);
     return 0;
 }

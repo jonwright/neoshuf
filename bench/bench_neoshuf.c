@@ -1,6 +1,7 @@
 /*
  * Throughput benchmark: neoshuf (all supported tiers) vs kcb reference.
  * Measures 64 MiB warm-cache encode and decode GB/s across block sizes and dtypes.
+ * Rows "<tier>+zz" time the centre + zigzag calls (neoshuf_*_block_zz).
  *
  * SPDX-License-Identifier: MIT
  */
@@ -46,6 +47,13 @@ static int call_tier_enc(int tier, char *out, const char *in, char *scr, size_t 
 static int call_tier_dec(int tier, char *out, const char *in, char *scr, size_t sz, size_t es) {
     return neoshuf_decode_block_tier(tier, out, in, scr, sz, es);
 }
+#define BENCH_ZZ_CENTER 0x8000800080008000ULL
+static int call_tier_enc_zz(int tier, char *out, const char *in, char *scr, size_t sz, size_t es) {
+    return neoshuf_encode_block_zz_tier(tier, out, in, scr, sz, es, BENCH_ZZ_CENTER);
+}
+static int call_tier_dec_zz(int tier, char *out, const char *in, char *scr, size_t sz, size_t es) {
+    return neoshuf_decode_block_zz_tier(tier, out, in, scr, sz, es, BENCH_ZZ_CENTER);
+}
 #ifdef HAVE_KCB_REF
 static int call_kcb_enc(int ctx, char *out, const char *in, char *scr, size_t sz, size_t es) {
     (void)ctx;
@@ -76,6 +84,25 @@ static double bench_stream(bench_fn fn, int ctx, uint8_t *dst, const uint8_t *sr
     return (double)done / best / 1e9;
 }
 
+static const size_t blk_sizes[] = {
+    8192u, 57344u, 65536u, 131072u, 253952u, 262144u, 524288u
+};
+#define N_BLK (sizeof(blk_sizes) / sizeof(blk_sizes[0]))
+
+static void bench_row(const char *label, bench_fn enc_fn, bench_fn dec_fn, int ctx,
+                      uint8_t *enc, uint8_t *dec, const uint8_t *in, uint8_t *scr,
+                      size_t total, size_t es, int reps) {
+    printf("%-18s", label);
+    for (size_t bi = 0; bi < N_BLK; bi++) {
+        size_t blk = blk_sizes[bi];
+        double e_gb = bench_stream(enc_fn, ctx, enc, in, scr, total, blk, es, reps);
+        double d_gb = bench_stream(dec_fn, ctx, dec, enc, scr, total, blk, es, reps);
+        printf(" | %5.2f / %5.2f", e_gb, d_gb);
+        fflush(stdout);
+    }
+    printf("\n");
+}
+
 static uint8_t *alloc64(size_t n) {
     void *p = NULL;
     if (posix_memalign(&p, 64, n) != 0) abort();
@@ -85,9 +112,6 @@ static uint8_t *alloc64(size_t n) {
 int main(int argc, char **argv) {
     const size_t total = (argc > 2) ? (size_t)strtoull(argv[2], NULL, 10) : (64u * 1024u * 1024u);
     const int reps = (argc > 1) ? atoi(argv[1]) : 5;
-    static const size_t blk_sizes[] = {
-        8192u, 57344u, 65536u, 131072u, 253952u, 262144u, 524288u
-    };
     static const size_t elem_sizes[] = {1, 2, 4, 8};
 
     uint8_t *in  = alloc64(total);
@@ -117,33 +141,22 @@ int main(int argc, char **argv) {
         size_t es = elem_sizes[ei];
         printf("=== elem_size = %zu (GB/s enc / dec) ===\n", es);
         printf("%-18s", "impl");
-        for (size_t bi = 0; bi < sizeof(blk_sizes) / sizeof(blk_sizes[0]); bi++)
+        for (size_t bi = 0; bi < N_BLK; bi++)
             printf(" | %7zuK    ", blk_sizes[bi] / 1024u);
         printf("\n");
 
         for (int t = 0; t < tiers; t++) {
             if (!neoshuf_tier_supported(t)) continue;
             if (strcmp(neoshuf_tier_name(t), "scalar") == 0 && tiers > 1) continue;
-            printf("%-18s", neoshuf_tier_name(t));
-            for (size_t bi = 0; bi < sizeof(blk_sizes) / sizeof(blk_sizes[0]); bi++) {
-                size_t blk = blk_sizes[bi];
-                double e_gb = bench_stream(call_tier_enc, t, enc, in, scr, total, blk, es, reps);
-                double d_gb = bench_stream(call_tier_dec, t, dec, enc, scr, total, blk, es, reps);
-                printf(" | %5.2f / %5.2f", e_gb, d_gb);
-                fflush(stdout);
-            }
-            printf("\n");
+            char label[32];
+            snprintf(label, sizeof(label), "%s+zz", neoshuf_tier_name(t));
+            bench_row(neoshuf_tier_name(t), call_tier_enc, call_tier_dec, t,
+                      enc, dec, in, scr, total, es, reps);
+            bench_row(label, call_tier_enc_zz, call_tier_dec_zz, t,
+                      enc, dec, in, scr, total, es, reps);
         }
 #ifdef HAVE_KCB_REF
-        printf("%-18s", "kcb");
-        for (size_t bi = 0; bi < sizeof(blk_sizes) / sizeof(blk_sizes[0]); bi++) {
-            size_t blk = blk_sizes[bi];
-            double e_gb = bench_stream(call_kcb_enc, 0, enc, in, scr, total, blk, es, reps);
-            double d_gb = bench_stream(call_kcb_dec, 0, dec, enc, scr, total, blk, es, reps);
-            printf(" | %5.2f / %5.2f", e_gb, d_gb);
-            fflush(stdout);
-        }
-        printf("\n");
+        bench_row("kcb", call_kcb_enc, call_kcb_dec, 0, enc, dec, in, scr, total, es, reps);
 #endif
         printf("\n");
     }

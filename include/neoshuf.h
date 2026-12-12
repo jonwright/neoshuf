@@ -8,6 +8,7 @@
 #define NEOSHUF_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,33 @@ int neoshuf_encode_block(char *out, const char *in, char *scratch,
  */
 int neoshuf_decode_block(char *out, const char *in, char *scratch,
                          size_t size, size_t elem_size);
+
+/*
+ * neoshuf_encode_block() with a per-element centre + zigzag applied on the
+ * fly, in the unsigned arithmetic of the element (N = 8 * elem_size bits,
+ * modulo 2^N; `center` is truncated to N bits):
+ *
+ *   d = x - center
+ *   z = (d << 1) ^ (0 - (d >> (N - 1)))
+ *
+ * then z is bitshuffled exactly as neoshuf_encode_block() does.  Elements are
+ * read in native byte order.  Each element depends only on itself and
+ * `center` (no prefix sum).  The zigzag is always applied, so center = 0 does
+ * not reproduce neoshuf_encode_block().
+ *
+ * `elem_size` must be 1, 2, 4 or 8; other sizes return -1.  The other
+ * arguments and errors are as for neoshuf_encode_block().  `in` is not
+ * modified.
+ */
+int neoshuf_encode_block_zz(char *out, const char *in, char *scratch,
+                            size_t size, size_t elem_size, uint64_t center);
+
+/*
+ * Inverse of neoshuf_encode_block_zz(): unbitshuffle, then
+ * x = ((z >> 1) ^ (0 - (z & 1))) + center.
+ */
+int neoshuf_decode_block_zz(char *out, const char *in, char *scratch,
+                            size_t size, size_t elem_size, uint64_t center);
 
 /*
  * Return the active runtime backend name (e.g. "avx512vbmi_gfni", "avx2_gfni",

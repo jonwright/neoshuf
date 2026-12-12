@@ -169,9 +169,15 @@ typedef void (*nshuf_byte_fn)(uint8_t *NSHUF_RESTRICT,
                               const uint8_t *NSHUF_RESTRICT,
                               size_t, size_t);
 
-static int nshuf_encode_with_ops(const struct neoshuf_ops *ops,
-                                 char *out_, const char *in_, char *scratch_,
-                                 size_t size, size_t elem_size) {
+/*
+ * Encode/decode drivers, instantiated with zz = 0 (plain bitshuffle) and
+ * zz = 1 (centre + zigzag fused into the byte transpose, or into the bit
+ * transpose for elem_size 1).
+ */
+NSHUF_INLINE int nshuf_encode_impl(const struct neoshuf_ops *ops,
+                                   char *out_, const char *in_, char *scratch_,
+                                   size_t size, size_t elem_size,
+                                   int zz, uint64_t center) {
     if (NSHUF_UNLIKELY(size & 7u))
         return -1;
 
@@ -180,18 +186,24 @@ static int nshuf_encode_with_ops(const struct neoshuf_ops *ops,
     const size_t p_full = size / 8;
 
     if (elem_size == 1) {
-        ops->trans_bit(out, in, size, p_full);
+        if (zz)
+            ops->trans_bit_zz(out, in, size, p_full, center);
+        else
+            ops->trans_bit(out, in, size, p_full);
         return 0;
     }
     if (NSHUF_UNLIKELY(!scratch_))
         return -1;
 
     nshuf_byte_fn byte_fn = NULL;
-    if (elem_size == 2)      byte_fn = ops->trans_byte_2;
-    else if (elem_size == 4) byte_fn = ops->trans_byte_4;
-    else if (elem_size == 8) byte_fn = ops->trans_byte_8;
+    nshuf_kernel_zz_fn byte_fn_zz = NULL;
+    if (elem_size == 2)      { byte_fn = ops->trans_byte_2; byte_fn_zz = ops->trans_byte_2_zz; }
+    else if (elem_size == 4) { byte_fn = ops->trans_byte_4; byte_fn_zz = ops->trans_byte_4_zz; }
+    else if (elem_size == 8) { byte_fn = ops->trans_byte_8; byte_fn_zz = ops->trans_byte_8_zz; }
 
     if (!byte_fn) {
+        if (zz)
+            return -1;
         nshuf_encode_generic(out, in, size, elem_size);
         return 0;
     }
@@ -205,7 +217,7 @@ static int nshuf_encode_with_ops(const struct neoshuf_ops *ops,
             size_t chunk = size - off;
             if (chunk > max_elems)
                 chunk = max_elems;
-            byte_fn(tmp, in + off * elem_size, chunk, chunk);
+            NSHUF_ZZ_CALL(byte_fn, tmp, in + off * elem_size, chunk, chunk, zz, center);
             for (size_t b = 0; b < elem_size; b++)
                 ops->trans_bit(out + b * size + off / 8, tmp + b * chunk, chunk, p_full);
             off += chunk;
@@ -214,15 +226,16 @@ static int nshuf_encode_with_ops(const struct neoshuf_ops *ops,
     }
 
     uint8_t *NSHUF_RESTRICT scr = (uint8_t *)scratch_;
-    byte_fn(scr, in, size, size);
+    NSHUF_ZZ_CALL(byte_fn, scr, in, size, size, zz, center);
     for (size_t b = 0; b < elem_size; b++)
         ops->trans_bit(out + b * size, scr + b * size, size, p_full);
     return 0;
 }
 
-static int nshuf_decode_with_ops(const struct neoshuf_ops *ops,
-                                 char *out_, const char *in_, char *scratch_,
-                                 size_t size, size_t elem_size) {
+NSHUF_INLINE int nshuf_decode_impl(const struct neoshuf_ops *ops,
+                                   char *out_, const char *in_, char *scratch_,
+                                   size_t size, size_t elem_size,
+                                   int zz, uint64_t center) {
     if (NSHUF_UNLIKELY(size & 7u))
         return -1;
 
@@ -231,18 +244,24 @@ static int nshuf_decode_with_ops(const struct neoshuf_ops *ops,
     const size_t p_full = size / 8;
 
     if (elem_size == 1) {
-        ops->untrans_bit(out, in, size, p_full);
+        if (zz)
+            ops->untrans_bit_zz(out, in, size, p_full, center);
+        else
+            ops->untrans_bit(out, in, size, p_full);
         return 0;
     }
     if (NSHUF_UNLIKELY(!scratch_))
         return -1;
 
     nshuf_byte_fn byte_fn = NULL;
-    if (elem_size == 2)      byte_fn = ops->untrans_byte_2;
-    else if (elem_size == 4) byte_fn = ops->untrans_byte_4;
-    else if (elem_size == 8) byte_fn = ops->untrans_byte_8;
+    nshuf_kernel_zz_fn byte_fn_zz = NULL;
+    if (elem_size == 2)      { byte_fn = ops->untrans_byte_2; byte_fn_zz = ops->untrans_byte_2_zz; }
+    else if (elem_size == 4) { byte_fn = ops->untrans_byte_4; byte_fn_zz = ops->untrans_byte_4_zz; }
+    else if (elem_size == 8) { byte_fn = ops->untrans_byte_8; byte_fn_zz = ops->untrans_byte_8_zz; }
 
     if (!byte_fn) {
+        if (zz)
+            return -1;
         nshuf_decode_generic(out, in, size, elem_size);
         return 0;
     }
@@ -258,7 +277,7 @@ static int nshuf_decode_with_ops(const struct neoshuf_ops *ops,
                 chunk = max_elems;
             for (size_t b = 0; b < elem_size; b++)
                 ops->untrans_bit(tmp + b * chunk, in + b * size + off / 8, chunk, p_full);
-            byte_fn(out + off * elem_size, tmp, chunk, chunk);
+            NSHUF_ZZ_CALL(byte_fn, out + off * elem_size, tmp, chunk, chunk, zz, center);
             off += chunk;
         }
         return 0;
@@ -267,8 +286,32 @@ static int nshuf_decode_with_ops(const struct neoshuf_ops *ops,
     uint8_t *NSHUF_RESTRICT scr = (uint8_t *)scratch_;
     for (size_t b = 0; b < elem_size; b++)
         ops->untrans_bit(scr + b * size, in + b * size, size, p_full);
-    byte_fn(out, scr, size, size);
+    NSHUF_ZZ_CALL(byte_fn, out, scr, size, size, zz, center);
     return 0;
+}
+
+static int nshuf_encode_with_ops(const struct neoshuf_ops *ops,
+                                 char *out, const char *in, char *scratch,
+                                 size_t size, size_t elem_size) {
+    return nshuf_encode_impl(ops, out, in, scratch, size, elem_size, 0, 0);
+}
+
+static int nshuf_decode_with_ops(const struct neoshuf_ops *ops,
+                                 char *out, const char *in, char *scratch,
+                                 size_t size, size_t elem_size) {
+    return nshuf_decode_impl(ops, out, in, scratch, size, elem_size, 0, 0);
+}
+
+static int nshuf_encode_zz_with_ops(const struct neoshuf_ops *ops,
+                                    char *out, const char *in, char *scratch,
+                                    size_t size, size_t elem_size, uint64_t center) {
+    return nshuf_encode_impl(ops, out, in, scratch, size, elem_size, 1, center);
+}
+
+static int nshuf_decode_zz_with_ops(const struct neoshuf_ops *ops,
+                                    char *out, const char *in, char *scratch,
+                                    size_t size, size_t elem_size, uint64_t center) {
+    return nshuf_decode_impl(ops, out, in, scratch, size, elem_size, 1, center);
 }
 
 int neoshuf_encode_block(char *out, const char *in, char *scratch,
@@ -279,6 +322,16 @@ int neoshuf_encode_block(char *out, const char *in, char *scratch,
 int neoshuf_decode_block(char *out, const char *in, char *scratch,
                          size_t size, size_t elem_size) {
     return nshuf_decode_with_ops(nshuf_get_ops(), out, in, scratch, size, elem_size);
+}
+
+int neoshuf_encode_block_zz(char *out, const char *in, char *scratch,
+                            size_t size, size_t elem_size, uint64_t center) {
+    return nshuf_encode_zz_with_ops(nshuf_get_ops(), out, in, scratch, size, elem_size, center);
+}
+
+int neoshuf_decode_block_zz(char *out, const char *in, char *scratch,
+                            size_t size, size_t elem_size, uint64_t center) {
+    return nshuf_decode_zz_with_ops(nshuf_get_ops(), out, in, scratch, size, elem_size, center);
 }
 
 const char *neoshuf_backend_name(void) {
@@ -313,4 +366,18 @@ int neoshuf_decode_block_tier(int tier, char *out, const char *in, char *scratch
     if (tier < 0 || tier >= NSHUF_NUM_TIERS)
         return -1;
     return nshuf_decode_with_ops(nshuf_tiers[tier], out, in, scratch, size, elem_size);
+}
+
+int neoshuf_encode_block_zz_tier(int tier, char *out, const char *in, char *scratch,
+                                 size_t size, size_t elem_size, uint64_t center) {
+    if (tier < 0 || tier >= NSHUF_NUM_TIERS)
+        return -1;
+    return nshuf_encode_zz_with_ops(nshuf_tiers[tier], out, in, scratch, size, elem_size, center);
+}
+
+int neoshuf_decode_block_zz_tier(int tier, char *out, const char *in, char *scratch,
+                                 size_t size, size_t elem_size, uint64_t center) {
+    if (tier < 0 || tier >= NSHUF_NUM_TIERS)
+        return -1;
+    return nshuf_decode_zz_with_ops(nshuf_tiers[tier], out, in, scratch, size, elem_size, center);
 }

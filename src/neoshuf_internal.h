@@ -56,6 +56,92 @@
 #endif
 
 /*
+ * Centre + zigzag ("zz") of one `bits`-bit value (bits = 8, 16, 32 or 64) held
+ * in the low bits of a uint64_t, and its inverse:
+ *   enc: d = x - c;  z = (d << 1) ^ (0 - (d >> (bits - 1)))
+ *   dec: x = ((z >> 1) ^ (0 - (z & 1))) + c
+ */
+NSHUF_INLINE uint64_t nshuf_zz_enc(uint64_t x, uint64_t c, unsigned bits) {
+    const uint64_t m = ~(uint64_t)0 >> (64 - bits);
+    const uint64_t d = (x - c) & m;
+    return ((d << 1) ^ (0 - (d >> (bits - 1)))) & m;
+}
+
+NSHUF_INLINE uint64_t nshuf_zz_dec(uint64_t z, uint64_t c, unsigned bits) {
+    const uint64_t m = ~(uint64_t)0 >> (64 - bits);
+    return (((z >> 1) ^ (0 - (z & 1))) + c) & m;
+}
+
+/* Apply nshuf_zz_enc (dec = 0) or nshuf_zz_dec (dec = 1) to `count` native-endian
+   elements of `es` bytes (1, 2, 4 or 8) from src to dst (may alias).  No libc. */
+NSHUF_INLINE void nshuf_zz_elems(uint8_t *dst, const uint8_t *src, size_t count,
+                                 size_t es, uint64_t c, int dec) {
+    for (size_t k = 0; k < count; k++, src += es, dst += es) {
+        union { uint8_t b[8]; uint8_t u8; uint16_t u16; uint32_t u32; uint64_t u64; } v;
+        for (size_t b = 0; b < es; b++)
+            v.b[b] = src[b];
+        uint64_t x = es == 1 ? v.u8 : es == 2 ? v.u16 : es == 4 ? v.u32 : v.u64;
+        x = dec ? nshuf_zz_dec(x, c, (unsigned)(8 * es)) : nshuf_zz_enc(x, c, (unsigned)(8 * es));
+        if (es == 1)      v.u8  = (uint8_t)x;
+        else if (es == 2) v.u16 = (uint16_t)x;
+        else if (es == 4) v.u32 = (uint32_t)x;
+        else              v.u64 = x;
+        for (size_t b = 0; b < es; b++)
+            dst[b] = v.b[b];
+    }
+}
+
+/* Scalar byte transpose with centre + zigzag: `n` elements of `es` bytes to/from
+   `es` byte planes spaced `plane_stride` apart (reference and SIMD tails). */
+NSHUF_INLINE void nshuf_zz_trans_bytes(uint8_t *NSHUF_RESTRICT out,
+                                       const uint8_t *NSHUF_RESTRICT in,
+                                       size_t n, size_t es, size_t plane_stride, uint64_t c) {
+    for (size_t i = 0; i < n; i++) {
+        uint8_t e[8];
+        nshuf_zz_elems(e, in + es * i, 1, es, c, 0);
+        for (size_t b = 0; b < es; b++)
+            out[b * plane_stride + i] = e[b];
+    }
+}
+
+NSHUF_INLINE void nshuf_zz_untrans_bytes(uint8_t *NSHUF_RESTRICT out,
+                                         const uint8_t *NSHUF_RESTRICT in,
+                                         size_t n, size_t es, size_t plane_stride, uint64_t c) {
+    for (size_t i = 0; i < n; i++) {
+        for (size_t b = 0; b < es; b++)
+            out[es * i + b] = in[b * plane_stride + i];
+        nshuf_zz_elems(out + es * i, out + es * i, 1, es, c, 1);
+    }
+}
+
+/*
+ * Every kernel is written once, as an always-inline body
+ *   <name>_impl(out, in, n, plane_stride, int zz, uint64_t center)
+ * and NSHUF_KERNEL_PAIR(attr, name) instantiates it twice: `name` passes the
+ * constant zz = 0, so the centre + zigzag code folds away and the plain
+ * kernel is the original one; `name_zz` passes zz = 1.  Inside a body,
+ * NSHUF_ZZ_CALL calls the matching `f` or `f_zz` (`f` must be one identifier).
+ */
+#define NSHUF_KERNEL_PAIR(attr, name)                                          \
+    attr void name(uint8_t *NSHUF_RESTRICT out,                                \
+                   const uint8_t *NSHUF_RESTRICT in,                           \
+                   size_t n, size_t plane_stride) {                            \
+        name##_impl(out, in, n, plane_stride, 0, 0);                           \
+    }                                                                          \
+    attr void name##_zz(uint8_t *NSHUF_RESTRICT out,                           \
+                        const uint8_t *NSHUF_RESTRICT in,                      \
+                        size_t n, size_t plane_stride, uint64_t center) {      \
+        name##_impl(out, in, n, plane_stride, 1, center);                      \
+    }
+
+#define NSHUF_ZZ_CALL(f, o, i, n, p, zz, c) \
+    ((zz) ? f##_zz((o), (i), (n), (p), (c)) : f((o), (i), (n), (p)))
+
+typedef void (*nshuf_kernel_zz_fn)(uint8_t *NSHUF_RESTRICT out,
+                                   const uint8_t *NSHUF_RESTRICT in,
+                                   size_t n, size_t plane_stride, uint64_t center);
+
+/*
  * Kernel operations table.
  *
  * `trans_bit` / `untrans_bit` operate on `n` elements (bytes, multiple of 8):
@@ -65,6 +151,10 @@
  * `trans_byte_{2,4,8}` / `untrans_byte_{2,4,8}` transpose between interleaved
  * `n` elements (`elem_size * n` bytes) and `elem_size` separate byte planes
  * spaced `plane_stride` bytes apart (`plane_stride >= n`).
+ *
+ * The `_zz` twins do the same with centre + zigzag applied to each element of
+ * the interleaved side (after loading on encode, before storing on decode);
+ * `trans_bit_zz` / `untrans_bit_zz` treat the bytes as elem_size 1 elements.
  */
 struct neoshuf_ops {
     const char *name;
@@ -93,6 +183,10 @@ struct neoshuf_ops {
     void (*untrans_byte_8)(uint8_t *NSHUF_RESTRICT out,
                            const uint8_t *NSHUF_RESTRICT in,
                            size_t n, size_t plane_stride);
+    nshuf_kernel_zz_fn trans_bit_zz, untrans_bit_zz;
+    nshuf_kernel_zz_fn trans_byte_2_zz, untrans_byte_2_zz;
+    nshuf_kernel_zz_fn trans_byte_4_zz, untrans_byte_4_zz;
+    nshuf_kernel_zz_fn trans_byte_8_zz, untrans_byte_8_zz;
 };
 
 int neoshuf_tier_count(void);
@@ -102,5 +196,9 @@ int neoshuf_encode_block_tier(int tier, char *out, const char *in, char *scratch
                               size_t size, size_t elem_size);
 int neoshuf_decode_block_tier(int tier, char *out, const char *in, char *scratch,
                               size_t size, size_t elem_size);
+int neoshuf_encode_block_zz_tier(int tier, char *out, const char *in, char *scratch,
+                                 size_t size, size_t elem_size, uint64_t center);
+int neoshuf_decode_block_zz_tier(int tier, char *out, const char *in, char *scratch,
+                                 size_t size, size_t elem_size, uint64_t center);
 
 #endif /* NEOSHUF_INTERNAL_H */

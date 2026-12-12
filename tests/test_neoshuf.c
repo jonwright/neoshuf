@@ -40,6 +40,38 @@ static void fill_pattern(uint8_t *buf, size_t bytes, int kind, uint64_t seed) {
     }
 }
 
+/*
+ * Independent reference for centre + zigzag: each native-endian element of
+ * `es` bytes, in its own unsigned width:  d = x - c;  x = (d << 1) ^ -(d >> (N-1)).
+ */
+static void zz_ref(uint8_t *buf, size_t size, size_t es, uint64_t c) {
+    for (size_t i = 0; i < size; i++) {
+        uint8_t *p = buf + i * es;
+        if (es == 1) {
+            uint8_t d = (uint8_t)(p[0] - (uint8_t)c);
+            p[0] = (uint8_t)((d << 1) ^ (0u - (d >> 7)));
+        } else if (es == 2) {
+            uint16_t x;
+            memcpy(&x, p, 2);
+            uint16_t d = (uint16_t)(x - (uint16_t)c);
+            x = (uint16_t)((d << 1) ^ (0u - (d >> 15)));
+            memcpy(p, &x, 2);
+        } else if (es == 4) {
+            uint32_t x;
+            memcpy(&x, p, 4);
+            uint32_t d = x - (uint32_t)c;
+            x = (d << 1) ^ (0u - (d >> 31));
+            memcpy(p, &x, 4);
+        } else {
+            uint64_t x;
+            memcpy(&x, p, 8);
+            uint64_t d = x - c;
+            x = (d << 1) ^ (0 - (d >> 63));
+            memcpy(p, &x, 8);
+        }
+    }
+}
+
 #define GUARD_BYTES 64
 
 static int check_guard(const uint8_t *raw, size_t len, uint8_t canary, const char *what) {
@@ -61,15 +93,20 @@ static int find_scalar_tier(void) {
     return -1;
 }
 
+/*
+ * zz = 0: plain encode/decode.  zz = 1: the centre + zigzag calls, checked
+ * against the plain scalar encode of zz_ref(input) and for round trip.
+ */
 static int run_tier_case(int tier, int scalar_tier, size_t size, size_t es, int pat,
-                         size_t *checks) {
+                         int zz, uint64_t center, size_t *checks) {
     const size_t bytes = size * es;
     uint8_t *in_raw   = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
     uint8_t *out_raw  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
     uint8_t *dec_raw  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
+    uint8_t *ref_in   = (uint8_t *)malloc(bytes + 1);
     uint8_t *ref_out  = (uint8_t *)malloc(bytes + 1);
     uint8_t *scr_raw  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
-    if (!in_raw || !out_raw || !dec_raw || !ref_out || !scr_raw) {
+    if (!in_raw || !out_raw || !dec_raw || !ref_in || !ref_out || !scr_raw) {
         fprintf(stderr, "OOM\n");
         return 1;
     }
@@ -84,49 +121,62 @@ static int run_tier_case(int tier, int scalar_tier, size_t size, size_t es, int 
     uint8_t *scr = scr_raw + GUARD_BYTES;
 
     fill_pattern(in, bytes, pat, 0x123456789abcdef0ULL ^ (size * 17u + es * 31u + (size_t)pat));
+    if (bytes > 0)
+        memcpy(ref_in, in, bytes);
 
-    int rc = neoshuf_encode_block_tier(tier, (char *)out, (const char *)in, (char *)scr, size, es);
+    int rc = zz ? neoshuf_encode_block_zz_tier(tier, (char *)out, (const char *)in, (char *)scr,
+                                               size, es, center)
+                : neoshuf_encode_block_tier(tier, (char *)out, (const char *)in, (char *)scr, size, es);
     if (rc != 0) {
-        fprintf(stderr, "FAIL: encode rc=%d tier=%s size=%zu es=%zu\n",
-                rc, neoshuf_tier_name(tier), size, es);
+        fprintf(stderr, "FAIL: encode rc=%d tier=%s size=%zu es=%zu zz=%d\n",
+                rc, neoshuf_tier_name(tier), size, es, zz);
         return 1;
     }
     if (check_guard(out_raw, bytes, 0xB2, "encode out")) return 1;
+    if (bytes > 0 && memcmp(in, ref_in, bytes) != 0) {
+        fprintf(stderr, "FAIL: encode modified its input tier=%s size=%zu es=%zu zz=%d\n",
+                neoshuf_tier_name(tier), size, es, zz);
+        return 1;
+    }
+    if (zz)
+        zz_ref(ref_in, size, es, center);
 
-    if (neoshuf_encode_block_tier(scalar_tier, (char *)ref_out, (const char *)in,
+    if (neoshuf_encode_block_tier(scalar_tier, (char *)ref_out, (const char *)ref_in,
                                   (char *)scr, size, es) != 0)
         return 1;
     if (bytes > 0 && memcmp(out, ref_out, bytes) != 0) {
-        fprintf(stderr, "FAIL: encode mismatch vs scalar tier=%s size=%zu es=%zu pat=%d\n",
-                neoshuf_tier_name(tier), size, es, pat);
+        fprintf(stderr, "FAIL: encode mismatch vs scalar tier=%s size=%zu es=%zu pat=%d zz=%d c=%llx\n",
+                neoshuf_tier_name(tier), size, es, pat, zz, (unsigned long long)center);
         return 1;
     }
 
 #ifdef HAVE_KCB_REF
-    if (bitshuf_encode_block((char *)ref_out, (const char *)in, (char *)scr, size, es) != 0)
+    if (bitshuf_encode_block((char *)ref_out, (const char *)ref_in, (char *)scr, size, es) != 0)
         return 1;
     if (bytes > 0 && memcmp(out, ref_out, bytes) != 0) {
-        fprintf(stderr, "FAIL: encode mismatch vs kcb tier=%s size=%zu es=%zu pat=%d\n",
-                neoshuf_tier_name(tier), size, es, pat);
+        fprintf(stderr, "FAIL: encode mismatch vs kcb tier=%s size=%zu es=%zu pat=%d zz=%d\n",
+                neoshuf_tier_name(tier), size, es, pat, zz);
         return 1;
     }
 #endif
 
-    rc = neoshuf_decode_block_tier(tier, (char *)dec, (const char *)out, (char *)scr, size, es);
+    rc = zz ? neoshuf_decode_block_zz_tier(tier, (char *)dec, (const char *)out, (char *)scr,
+                                           size, es, center)
+            : neoshuf_decode_block_tier(tier, (char *)dec, (const char *)out, (char *)scr, size, es);
     if (rc != 0) {
-        fprintf(stderr, "FAIL: decode rc=%d tier=%s size=%zu es=%zu\n",
-                rc, neoshuf_tier_name(tier), size, es);
+        fprintf(stderr, "FAIL: decode rc=%d tier=%s size=%zu es=%zu zz=%d\n",
+                rc, neoshuf_tier_name(tier), size, es, zz);
         return 1;
     }
     if (check_guard(dec_raw, bytes, 0xC3, "decode out")) return 1;
     if (bytes > 0 && memcmp(dec, in, bytes) != 0) {
-        fprintf(stderr, "FAIL: roundtrip mismatch tier=%s size=%zu es=%zu pat=%d\n",
-                neoshuf_tier_name(tier), size, es, pat);
+        fprintf(stderr, "FAIL: roundtrip mismatch tier=%s size=%zu es=%zu pat=%d zz=%d c=%llx\n",
+                neoshuf_tier_name(tier), size, es, pat, zz, (unsigned long long)center);
         return 1;
     }
 
     (*checks)++;
-    free(in_raw); free(out_raw); free(dec_raw); free(ref_out); free(scr_raw);
+    free(in_raw); free(out_raw); free(dec_raw); free(ref_in); free(ref_out); free(scr_raw);
     return 0;
 }
 
@@ -156,8 +206,28 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: unexpected scratch modification\n");
         return 1;
     }
+    /* centre + zigzag: same size/scratch rules, and elem_size must be 1, 2, 4 or 8 */
+    if (neoshuf_encode_block_zz(out, buf, scr, 7, 1, 0) != -1 ||
+        neoshuf_decode_block_zz(out, buf, scr, 15, 2, 0) != -1 ||
+        neoshuf_encode_block_zz(out, buf, NULL, 16, 2, 0) != -1 ||
+        neoshuf_decode_block_zz(out, buf, NULL, 16, 8, 0) != -1 ||
+        neoshuf_encode_block_zz(out, buf, scr, 16, 0, 0) != -1 ||
+        neoshuf_encode_block_zz(out, buf, scr, 8, 3, 0) != -1 ||
+        neoshuf_decode_block_zz(out, buf, scr, 8, 3, 0) != -1 ||
+        neoshuf_encode_block_zz(out, buf, scr, 8, 16, 0) != -1 ||
+        neoshuf_decode_block_zz(out, buf, scr, 8, 16, 0) != -1 ||
+        neoshuf_encode_block_zz(out, buf, NULL, 16, 1, 0) != 0 ||
+        neoshuf_decode_block_zz(out, buf, NULL, 16, 1, 0) != 0) {
+        fprintf(stderr, "FAIL: zz API error handling check failed\n");
+        return 1;
+    }
 
     static const size_t elem_sizes[] = {1, 2, 3, 4, 5, 6, 7, 8, 12, 16};
+    /* centres for the zz cases: 0, all-ones, and around the sign bit of every width */
+    static const uint64_t centers[] = {
+        0, 1, ~0ULL, 0x7f7f7f7f7f7f7f7fULL, 0x8080808080808080ULL,
+        0x8000000000000001ULL, 0x0123456789abcdefULL
+    };
     static const size_t sizes_full[] = {
         0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 120, 128, 136, 248, 256,
         512, 520, 1024, 1032, 2048, 4096, 4616, 8192, 16384, 32768, 65536, 126976, 131072
@@ -187,8 +257,17 @@ int main(int argc, char **argv) {
                     continue;
                 int max_pat = (sz <= 8192) ? 3 : 1;
                 for (int pat = 0; pat <= max_pat; pat++) {
-                    if (run_tier_case(t, scalar_tier, sz, es, pat, &tier_checks) != 0)
+                    if (run_tier_case(t, scalar_tier, sz, es, pat, 0, 0, &tier_checks) != 0)
                         return 1;
+                    if (es != 1 && es != 2 && es != 4 && es != 8)
+                        continue;
+                    size_t n_c = (sz <= 8192) ? sizeof(centers) / sizeof(centers[0]) : 2;
+                    for (size_t ci = 0; ci < n_c; ci++) {
+                        if (run_tier_case(t, scalar_tier, sz, es, pat, 1,
+                                          centers[(ci + (size_t)pat) % (sizeof(centers) / sizeof(centers[0]))],
+                                          &tier_checks) != 0)
+                            return 1;
+                    }
                 }
             }
         }
@@ -209,6 +288,31 @@ int main(int argc, char **argv) {
         return 1;
     }
     checks++;
+
+    /* Public zz API: matches plain encode of the reference transform, round trips,
+       and center = 0 is not the plain encode (the zigzag is always applied). */
+    const uint64_t c0 = 1000;
+    if (neoshuf_encode_block_zz((char *)b, (const char *)a, (char *)s, 253952 / 2, 2, c0) != 0 ||
+        neoshuf_decode_block_zz((char *)c, (const char *)b, (char *)s, 253952 / 2, 2, c0) != 0 ||
+        memcmp(a, c, 253952) != 0) {
+        fprintf(stderr, "FAIL: public API 248k uint16 zz roundtrip\n");
+        return 1;
+    }
+    memcpy(c, a, 253952);
+    zz_ref(c, 253952 / 2, 2, c0);
+    if (neoshuf_encode_block((char *)a, (const char *)c, (char *)s, 253952 / 2, 2) != 0 ||
+        memcmp(a, b, 253952) != 0) {
+        fprintf(stderr, "FAIL: public API zz encode != encode(zz_ref)\n");
+        return 1;
+    }
+    fill_pattern(a, 253952, 0, 42);
+    if (neoshuf_encode_block_zz((char *)b, (const char *)a, (char *)s, 253952 / 2, 2, 0) != 0 ||
+        neoshuf_encode_block((char *)c, (const char *)a, (char *)s, 253952 / 2, 2) != 0 ||
+        memcmp(b, c, 253952) == 0) {
+        fprintf(stderr, "FAIL: zz with center 0 should differ from plain encode\n");
+        return 1;
+    }
+    checks += 3;
     free(a); free(b); free(c); free(s);
 
     printf("ALL PASS (%zu total checks)\n", checks);
