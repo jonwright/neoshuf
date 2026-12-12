@@ -132,8 +132,10 @@ extern const struct neoshuf_ops neoshuf_ops_avx512vbmi_gfni;
 #define NEOSHUF_EMIT_AVX512BW 0
 #define NEOSHUF_EMIT_AVX512VBMI_GFNI 0
 #endif
-#define NSHUF_CALL_SSE2(fn, o, i, n, p) (neoshuf_ops_sse2.fn((o), (i), (n), (p)))
-#define NSHUF_CALL_AVX2(fn, o, i, n, p) (neoshuf_ops_avx2.fn((o), (i), (n), (p)))
+#define NSHUF_CALL_SSE2(fn, o, i, n, p, zz, c) \
+    ((zz) ? neoshuf_ops_sse2.fn##_zz((o), (i), (n), (p), (c)) : neoshuf_ops_sse2.fn((o), (i), (n), (p)))
+#define NSHUF_CALL_AVX2(fn, o, i, n, p, zz, c) \
+    ((zz) ? neoshuf_ops_avx2.fn##_zz((o), (i), (n), (p), (c)) : neoshuf_ops_avx2.fn((o), (i), (n), (p)))
 #else
 #define NSHUF_OPS_DECL static const struct neoshuf_ops
 #define NEOSHUF_EMIT_SSE2 NEOSHUF_HAVE_SSE2
@@ -141,8 +143,8 @@ extern const struct neoshuf_ops neoshuf_ops_avx512vbmi_gfni;
 #define NEOSHUF_EMIT_AVX2_GFNI NEOSHUF_HAVE_AVX2_GFNI
 #define NEOSHUF_EMIT_AVX512BW NEOSHUF_HAVE_AVX512BW
 #define NEOSHUF_EMIT_AVX512VBMI_GFNI NEOSHUF_HAVE_AVX512VBMI_GFNI
-#define NSHUF_CALL_SSE2(fn, o, i, n, p) (nshuf_##fn##_sse2((o), (i), (n), (p)))
-#define NSHUF_CALL_AVX2(fn, o, i, n, p) (nshuf_##fn##_avx2((o), (i), (n), (p)))
+#define NSHUF_CALL_SSE2(fn, o, i, n, p, zz, c) NSHUF_ZZ_CALL(nshuf_##fn##_sse2, o, i, n, p, zz, c)
+#define NSHUF_CALL_AVX2(fn, o, i, n, p, zz, c) NSHUF_ZZ_CALL(nshuf_##fn##_avx2, o, i, n, p, zz, c)
 #endif
 
 #if defined(_MSC_VER)
@@ -172,14 +174,63 @@ NSHUF_INLINE void nshuf_store64(void *p, uint64_t v) { memcpy(p, &v, 8); }
  * ========================================================================= */
 #if NEOSHUF_EMIT_SSE2
 
+/*
+ * Centre + zigzag on lanes of `es` bytes (1, 2, 4, 8): nshuf_zz_enc_* after a
+ * load, nshuf_zz_dec_* before a store (see nshuf_zz_enc / nshuf_zz_dec).
+ * Identity when zz == 0; zz and es are constants at every call site.
+ */
+NSHUF_TARGET("sse2")
+NSHUF_INLINE __m128i nshuf_zz_enc_sse2(int zz, size_t es, __m128i x, uint64_t c) {
+    __m128i d;
+    if (!zz)
+        return x;
+    switch (es) {
+    case 1:
+        d = _mm_sub_epi8(x, _mm_set1_epi8((char)c));
+        return _mm_xor_si128(_mm_add_epi8(d, d), _mm_cmpgt_epi8(_mm_setzero_si128(), d));
+    case 2:
+        d = _mm_sub_epi16(x, _mm_set1_epi16((short)c));
+        return _mm_xor_si128(_mm_add_epi16(d, d), _mm_srai_epi16(d, 15));
+    case 4:
+        d = _mm_sub_epi32(x, _mm_set1_epi32((int)c));
+        return _mm_xor_si128(_mm_add_epi32(d, d), _mm_srai_epi32(d, 31));
+    default:
+        d = _mm_sub_epi64(x, _mm_set1_epi64x((long long)c));
+        return _mm_xor_si128(_mm_add_epi64(d, d), _mm_shuffle_epi32(_mm_srai_epi32(d, 31), 0xf5));
+    }
+}
+
+NSHUF_TARGET("sse2")
+NSHUF_INLINE __m128i nshuf_zz_dec_sse2(int zz, size_t es, __m128i z, uint64_t c) {
+    const __m128i zero = _mm_setzero_si128();
+    if (!zz)
+        return z;
+    switch (es) {
+    case 1:
+        z = _mm_xor_si128(_mm_and_si128(_mm_srli_epi16(z, 1), _mm_set1_epi8(0x7f)),
+                          _mm_sub_epi8(zero, _mm_and_si128(z, _mm_set1_epi8(1))));
+        return _mm_add_epi8(z, _mm_set1_epi8((char)c));
+    case 2:
+        z = _mm_xor_si128(_mm_srli_epi16(z, 1), _mm_srai_epi16(_mm_slli_epi16(z, 15), 15));
+        return _mm_add_epi16(z, _mm_set1_epi16((short)c));
+    case 4:
+        z = _mm_xor_si128(_mm_srli_epi32(z, 1), _mm_srai_epi32(_mm_slli_epi32(z, 31), 31));
+        return _mm_add_epi32(z, _mm_set1_epi32((int)c));
+    default:
+        z = _mm_xor_si128(_mm_srli_epi64(z, 1), _mm_sub_epi64(zero, _mm_and_si128(z, _mm_set1_epi64x(1))));
+        return _mm_add_epi64(z, _mm_set1_epi64x((long long)c));
+    }
+}
+
 NSHUF_TARGET("sse2")
 NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
                                               const uint8_t *NSHUF_RESTRICT in,
-                                              size_t n, size_t plane_stride) {
+                                              size_t n, size_t plane_stride,
+                                              int zz, uint64_t center) {
     size_t i = 0;
     const size_t p = n / 8;
     for (; i + 2 <= p; i += 2) {
-        __m128i u = _mm_loadu_si128((const __m128i *)(in + i * 8));
+        __m128i u = nshuf_zz_enc_sse2(zz, 1, _mm_loadu_si128((const __m128i *)(in + i * 8)), center);
         nshuf_store16(out + 7 * plane_stride + i, (uint16_t)_mm_movemask_epi8(u));
         NSHUF_UNROLL(7)
         for (int b = 6; b >= 0; b--) {
@@ -189,7 +240,7 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
         }
     }
     for (; i < p; i++) {
-        __m128i u = _mm_loadl_epi64((const __m128i *)(in + i * 8));
+        __m128i u = nshuf_zz_enc_sse2(zz, 1, _mm_loadl_epi64((const __m128i *)(in + i * 8)), center);
         out[7 * plane_stride + i] = (uint8_t)_mm_movemask_epi8(u);
         NSHUF_UNROLL(7)
         for (int b = 6; b >= 0; b--) {
@@ -201,31 +252,34 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
 }
 
 NSHUF_TARGET("sse2")
-static void nshuf_trans_bit_sse2(uint8_t *NSHUF_RESTRICT out,
-                                 const uint8_t *NSHUF_RESTRICT in,
-                                 size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_bit_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                            const uint8_t *NSHUF_RESTRICT in,
+                                            size_t n, size_t plane_stride,
+                                            int zz, uint64_t center) {
     /* Tile 16 bytes/plane (128B input) on 4K-strided blocks to avoid L1D aliasing. */
     if (n >= 128 && (plane_stride & 4095u) == 0) {
         NSHUF_ALIGN64 uint8_t tile[8][16];
         size_t i = 0;
         for (; i + 128 <= n; i += 128) {
-            nshuf_trans_bit_sse2_block(&tile[0][0], in + i, 128, 16);
+            nshuf_trans_bit_sse2_block(&tile[0][0], in + i, 128, 16, zz, center);
             NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
                 _mm_storeu_si128((__m128i *)(out + b * plane_stride + i / 8),
                                  _mm_load_si128((const __m128i *)tile[b]));
         }
         if (i < n)
-            nshuf_trans_bit_sse2_block(out + i / 8, in + i, n - i, plane_stride);
+            nshuf_trans_bit_sse2_block(out + i / 8, in + i, n - i, plane_stride, zz, center);
         return;
     }
-    nshuf_trans_bit_sse2_block(out, in, n, plane_stride);
+    nshuf_trans_bit_sse2_block(out, in, n, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_trans_bit_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_untrans_bit_sse2(uint8_t *NSHUF_RESTRICT out,
-                                   const uint8_t *NSHUF_RESTRICT in,
-                                   size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_bit_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                              const uint8_t *NSHUF_RESTRICT in,
+                                              size_t n, size_t plane_stride,
+                                              int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m128i m0 = _mm_set1_epi64x(0x00aa00aa00aa00aaLL);
     const __m128i m1 = _mm_set1_epi64x(0x0000cccc0000ccccLL);
@@ -276,72 +330,78 @@ static void nshuf_untrans_bit_sse2(uint8_t *NSHUF_RESTRICT out,
         u1 = _mm_xor_si128(_mm_xor_si128(u1, _mm_slli_epi64(v1, 28)), v1);
         u2 = _mm_xor_si128(_mm_xor_si128(u2, _mm_slli_epi64(v2, 28)), v2);
         u3 = _mm_xor_si128(_mm_xor_si128(u3, _mm_slli_epi64(v3, 28)), v3);
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 0),  u0);
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16), u1);
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 32), u2);
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 48), u3);
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 0),  nshuf_zz_dec_sse2(zz, 1, u0, center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16), nshuf_zz_dec_sse2(zz, 1, u1, center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 32), nshuf_zz_dec_sse2(zz, 1, u2, center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 48), nshuf_zz_dec_sse2(zz, 1, u3, center));
     }
     if (i < p)
-        nshuf_untrans_bit_scalar(out + i * 8, in + i, (p - i) * 8, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_untrans_bit_scalar, out + i * 8, in + i, (p - i) * 8, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_untrans_bit_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_trans_byte_2_sse2(uint8_t *NSHUF_RESTRICT out,
-                                    const uint8_t *NSHUF_RESTRICT in,
-                                    size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_2_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride,
+                                               int zz, uint64_t center) {
     const __m128i mask = _mm_set1_epi16(0x00ff);
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
-        const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + i * 2));
-        const __m128i a1 = _mm_loadu_si128((const __m128i *)(in + i * 2 + 16));
+        const __m128i a0 = nshuf_zz_enc_sse2(zz, 2, _mm_loadu_si128((const __m128i *)(in + i * 2)), center);
+        const __m128i a1 = nshuf_zz_enc_sse2(zz, 2, _mm_loadu_si128((const __m128i *)(in + i * 2 + 16)), center);
         _mm_storeu_si128((__m128i *)(out + 0 * plane_stride + i),
                          _mm_packus_epi16(_mm_and_si128(a0, mask), _mm_and_si128(a1, mask)));
         _mm_storeu_si128((__m128i *)(out + 1 * plane_stride + i),
                          _mm_packus_epi16(_mm_srli_epi16(a0, 8), _mm_srli_epi16(a1, 8)));
     }
     if (i + 8 <= n) {
-        const __m128i a = _mm_loadu_si128((const __m128i *)(in + i * 2));
+        const __m128i a = nshuf_zz_enc_sse2(zz, 2, _mm_loadu_si128((const __m128i *)(in + i * 2)), center);
         const __m128i u = _mm_packus_epi16(_mm_and_si128(a, mask), _mm_srli_epi16(a, 8));
         _mm_storel_epi64((__m128i *)(out + 0 * plane_stride + i), u);
         _mm_storel_epi64((__m128i *)(out + 1 * plane_stride + i), _mm_srli_si128(u, 8));
         i += 8;
     }
     if (i < n)
-        nshuf_trans_byte_2_scalar(out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_trans_byte_2_scalar, out + i, in + i * 2, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_trans_byte_2_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_untrans_byte_2_sse2(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_2_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + 0 * plane_stride + i));
         const __m128i a1 = _mm_loadu_si128((const __m128i *)(in + 1 * plane_stride + i));
-        _mm_storeu_si128((__m128i *)(out + i * 2),      _mm_unpacklo_epi8(a0, a1));
-        _mm_storeu_si128((__m128i *)(out + i * 2 + 16), _mm_unpackhi_epi8(a0, a1));
+        _mm_storeu_si128((__m128i *)(out + i * 2),      nshuf_zz_dec_sse2(zz, 2, _mm_unpacklo_epi8(a0, a1), center));
+        _mm_storeu_si128((__m128i *)(out + i * 2 + 16), nshuf_zz_dec_sse2(zz, 2, _mm_unpackhi_epi8(a0, a1), center));
     }
     if (i + 8 <= n) {
         const __m128i a0 = _mm_loadl_epi64((const __m128i *)(in + 0 * plane_stride + i));
         const __m128i a1 = _mm_loadl_epi64((const __m128i *)(in + 1 * plane_stride + i));
-        _mm_storeu_si128((__m128i *)(out + i * 2), _mm_unpacklo_epi8(a0, a1));
+        _mm_storeu_si128((__m128i *)(out + i * 2), nshuf_zz_dec_sse2(zz, 2, _mm_unpacklo_epi8(a0, a1), center));
         i += 8;
     }
     if (i < n)
-        nshuf_untrans_byte_2_scalar(out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_untrans_byte_2_scalar, out + i * 2, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_untrans_byte_2_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_trans_byte_4_sse2(uint8_t *NSHUF_RESTRICT out,
-                                    const uint8_t *NSHUF_RESTRICT in,
-                                    size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_4_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride,
+                                               int zz, uint64_t center) {
     const __m128i mask = _mm_set1_epi16(0x00ff);
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
-        const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + i * 4 + 0));
-        const __m128i a1 = _mm_loadu_si128((const __m128i *)(in + i * 4 + 16));
-        const __m128i a2 = _mm_loadu_si128((const __m128i *)(in + i * 4 + 32));
-        const __m128i a3 = _mm_loadu_si128((const __m128i *)(in + i * 4 + 48));
+        const __m128i a0 = nshuf_zz_enc_sse2(zz, 4, _mm_loadu_si128((const __m128i *)(in + i * 4 + 0)), center);
+        const __m128i a1 = nshuf_zz_enc_sse2(zz, 4, _mm_loadu_si128((const __m128i *)(in + i * 4 + 16)), center);
+        const __m128i a2 = nshuf_zz_enc_sse2(zz, 4, _mm_loadu_si128((const __m128i *)(in + i * 4 + 32)), center);
+        const __m128i a3 = nshuf_zz_enc_sse2(zz, 4, _mm_loadu_si128((const __m128i *)(in + i * 4 + 48)), center);
         const __m128i u0 = _mm_packus_epi16(_mm_and_si128(a0, mask), _mm_and_si128(a1, mask));
         const __m128i u1 = _mm_packus_epi16(_mm_and_si128(a2, mask), _mm_and_si128(a3, mask));
         const __m128i u2 = _mm_packus_epi16(_mm_srli_epi16(a0, 8),   _mm_srli_epi16(a1, 8));
@@ -356,8 +416,8 @@ static void nshuf_trans_byte_4_sse2(uint8_t *NSHUF_RESTRICT out,
                          _mm_packus_epi16(_mm_srli_epi16(u2, 8),   _mm_srli_epi16(u3, 8)));
     }
     if (i + 8 <= n) {
-        const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + i * 4));
-        const __m128i a1 = _mm_loadu_si128((const __m128i *)(in + i * 4 + 16));
+        const __m128i a0 = nshuf_zz_enc_sse2(zz, 4, _mm_loadu_si128((const __m128i *)(in + i * 4)), center);
+        const __m128i a1 = nshuf_zz_enc_sse2(zz, 4, _mm_loadu_si128((const __m128i *)(in + i * 4 + 16)), center);
         const __m128i u0 = _mm_packus_epi16(_mm_and_si128(a0, mask), _mm_and_si128(a1, mask));
         const __m128i u1 = _mm_packus_epi16(_mm_srli_epi16(a0, 8),   _mm_srli_epi16(a1, 8));
         const __m128i v0 = _mm_packus_epi16(_mm_and_si128(u0, mask), _mm_and_si128(u1, mask));
@@ -369,13 +429,15 @@ static void nshuf_trans_byte_4_sse2(uint8_t *NSHUF_RESTRICT out,
         i += 8;
     }
     if (i < n)
-        nshuf_trans_byte_4_scalar(out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_trans_byte_4_scalar, out + i, in + i * 4, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_trans_byte_4_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_untrans_byte_4_sse2(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_4_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + 0 * plane_stride + i));
@@ -384,10 +446,10 @@ static void nshuf_untrans_byte_4_sse2(uint8_t *NSHUF_RESTRICT out,
         const __m128i a3 = _mm_loadu_si128((const __m128i *)(in + 3 * plane_stride + i));
         const __m128i u0 = _mm_unpacklo_epi8(a0, a1), u1 = _mm_unpackhi_epi8(a0, a1);
         const __m128i u2 = _mm_unpacklo_epi8(a2, a3), u3 = _mm_unpackhi_epi8(a2, a3);
-        _mm_storeu_si128((__m128i *)(out + i * 4 + 0),  _mm_unpacklo_epi16(u0, u2));
-        _mm_storeu_si128((__m128i *)(out + i * 4 + 16), _mm_unpackhi_epi16(u0, u2));
-        _mm_storeu_si128((__m128i *)(out + i * 4 + 32), _mm_unpacklo_epi16(u1, u3));
-        _mm_storeu_si128((__m128i *)(out + i * 4 + 48), _mm_unpackhi_epi16(u1, u3));
+        _mm_storeu_si128((__m128i *)(out + i * 4 + 0),  nshuf_zz_dec_sse2(zz, 4, _mm_unpacklo_epi16(u0, u2), center));
+        _mm_storeu_si128((__m128i *)(out + i * 4 + 16), nshuf_zz_dec_sse2(zz, 4, _mm_unpackhi_epi16(u0, u2), center));
+        _mm_storeu_si128((__m128i *)(out + i * 4 + 32), nshuf_zz_dec_sse2(zz, 4, _mm_unpacklo_epi16(u1, u3), center));
+        _mm_storeu_si128((__m128i *)(out + i * 4 + 48), nshuf_zz_dec_sse2(zz, 4, _mm_unpackhi_epi16(u1, u3), center));
     }
     if (i + 8 <= n) {
         const __m128i a0 = _mm_loadl_epi64((const __m128i *)(in + 0 * plane_stride + i));
@@ -396,28 +458,30 @@ static void nshuf_untrans_byte_4_sse2(uint8_t *NSHUF_RESTRICT out,
         const __m128i a3 = _mm_loadl_epi64((const __m128i *)(in + 3 * plane_stride + i));
         const __m128i u0 = _mm_unpacklo_epi8(a0, a1);
         const __m128i u1 = _mm_unpacklo_epi8(a2, a3);
-        _mm_storeu_si128((__m128i *)(out + i * 4 + 0),  _mm_unpacklo_epi16(u0, u1));
-        _mm_storeu_si128((__m128i *)(out + i * 4 + 16), _mm_unpackhi_epi16(u0, u1));
+        _mm_storeu_si128((__m128i *)(out + i * 4 + 0),  nshuf_zz_dec_sse2(zz, 4, _mm_unpacklo_epi16(u0, u1), center));
+        _mm_storeu_si128((__m128i *)(out + i * 4 + 16), nshuf_zz_dec_sse2(zz, 4, _mm_unpackhi_epi16(u0, u1), center));
         i += 8;
     }
     if (i < n)
-        nshuf_untrans_byte_4_scalar(out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_untrans_byte_4_scalar, out + i * 4, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_untrans_byte_4_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_trans_byte_8_sse2(uint8_t *NSHUF_RESTRICT out,
-                                    const uint8_t *NSHUF_RESTRICT in,
-                                    size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_8_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride,
+                                               int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
-        const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 0));
-        const __m128i a1 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 1));
-        const __m128i a2 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 2));
-        const __m128i a3 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 3));
-        const __m128i a4 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 4));
-        const __m128i a5 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 5));
-        const __m128i a6 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 6));
-        const __m128i a7 = _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 7));
+        const __m128i a0 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 0)), center);
+        const __m128i a1 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 1)), center);
+        const __m128i a2 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 2)), center);
+        const __m128i a3 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 3)), center);
+        const __m128i a4 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 4)), center);
+        const __m128i a5 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 5)), center);
+        const __m128i a6 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 6)), center);
+        const __m128i a7 = nshuf_zz_enc_sse2(zz, 8, _mm_loadu_si128((const __m128i *)(in + i * 8 + 16 * 7)), center);
         __m128i u0 = _mm_unpacklo_epi8(a0, a1), u1 = _mm_unpackhi_epi8(a0, a1);
         __m128i u2 = _mm_unpacklo_epi8(a2, a3), u3 = _mm_unpackhi_epi8(a2, a3);
         __m128i u4 = _mm_unpacklo_epi8(a4, a5), u5 = _mm_unpackhi_epi8(a4, a5);
@@ -440,13 +504,15 @@ static void nshuf_trans_byte_8_sse2(uint8_t *NSHUF_RESTRICT out,
         _mm_storeu_si128((__m128i *)(out + 7 * plane_stride + i), _mm_unpackhi_epi64(u3, u7));
     }
     if (i < n)
-        nshuf_trans_byte_8_scalar(out + i, in + i * 8, n - i, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_trans_byte_8_scalar, out + i, in + i * 8, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_trans_byte_8_sse2)
 
 NSHUF_TARGET("sse2")
-static void nshuf_untrans_byte_8_sse2(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_8_sse2_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         const __m128i a0 = _mm_loadu_si128((const __m128i *)(in + 0 * plane_stride + i));
@@ -465,18 +531,19 @@ static void nshuf_untrans_byte_8_sse2(uint8_t *NSHUF_RESTRICT out,
         const __m128i v2 = _mm_unpacklo_epi16(u1, u3), v3 = _mm_unpackhi_epi16(u1, u3);
         const __m128i v4 = _mm_unpacklo_epi16(u4, u6), v5 = _mm_unpackhi_epi16(u4, u6);
         const __m128i v6 = _mm_unpacklo_epi16(u5, u7), v7 = _mm_unpackhi_epi16(u5, u7);
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 0), _mm_unpacklo_epi32(v0, v4));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 1), _mm_unpackhi_epi32(v0, v4));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 2), _mm_unpacklo_epi32(v1, v5));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 3), _mm_unpackhi_epi32(v1, v5));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 4), _mm_unpacklo_epi32(v2, v6));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 5), _mm_unpackhi_epi32(v2, v6));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 6), _mm_unpacklo_epi32(v3, v7));
-        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 7), _mm_unpackhi_epi32(v3, v7));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 0), nshuf_zz_dec_sse2(zz, 8, _mm_unpacklo_epi32(v0, v4), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 1), nshuf_zz_dec_sse2(zz, 8, _mm_unpackhi_epi32(v0, v4), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 2), nshuf_zz_dec_sse2(zz, 8, _mm_unpacklo_epi32(v1, v5), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 3), nshuf_zz_dec_sse2(zz, 8, _mm_unpackhi_epi32(v1, v5), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 4), nshuf_zz_dec_sse2(zz, 8, _mm_unpacklo_epi32(v2, v6), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 5), nshuf_zz_dec_sse2(zz, 8, _mm_unpackhi_epi32(v2, v6), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 6), nshuf_zz_dec_sse2(zz, 8, _mm_unpacklo_epi32(v3, v7), center));
+        _mm_storeu_si128((__m128i *)(out + i * 8 + 16 * 7), nshuf_zz_dec_sse2(zz, 8, _mm_unpackhi_epi32(v3, v7), center));
     }
     if (i < n)
-        nshuf_untrans_byte_8_scalar(out + i * 8, in + i, n - i, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_untrans_byte_8_scalar, out + i * 8, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_untrans_byte_8_sse2)
 
 NSHUF_OPS_DECL neoshuf_ops_sse2 = {
     "sse2",
@@ -488,7 +555,15 @@ NSHUF_OPS_DECL neoshuf_ops_sse2 = {
     nshuf_trans_byte_4_sse2,
     nshuf_untrans_byte_4_sse2,
     nshuf_trans_byte_8_sse2,
-    nshuf_untrans_byte_8_sse2
+    nshuf_untrans_byte_8_sse2,
+    nshuf_trans_bit_sse2_zz,
+    nshuf_untrans_bit_sse2_zz,
+    nshuf_trans_byte_2_sse2_zz,
+    nshuf_untrans_byte_2_sse2_zz,
+    nshuf_trans_byte_4_sse2_zz,
+    nshuf_untrans_byte_4_sse2_zz,
+    nshuf_trans_byte_8_sse2_zz,
+    nshuf_untrans_byte_8_sse2_zz
 };
 #endif /* NEOSHUF_EMIT_SSE2 */
 
@@ -497,10 +572,60 @@ NSHUF_OPS_DECL neoshuf_ops_sse2 = {
  * ========================================================================= */
 #if NEOSHUF_EMIT_AVX2
 
+/*
+ * Centre + zigzag on lanes of `es` bytes (1, 2, 4, 8): nshuf_zz_enc_* after a
+ * load, nshuf_zz_dec_* before a store (see nshuf_zz_enc / nshuf_zz_dec).
+ * Identity when zz == 0; zz and es are constants at every call site.
+ */
 NSHUF_TARGET("avx2")
-static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
-                                 const uint8_t *NSHUF_RESTRICT in,
-                                 size_t n, size_t plane_stride) {
+NSHUF_INLINE __m256i nshuf_zz_enc_avx2(int zz, size_t es, __m256i x, uint64_t c) {
+    __m256i d;
+    if (!zz)
+        return x;
+    switch (es) {
+    case 1:
+        d = _mm256_sub_epi8(x, _mm256_set1_epi8((char)c));
+        return _mm256_xor_si256(_mm256_add_epi8(d, d), _mm256_cmpgt_epi8(_mm256_setzero_si256(), d));
+    case 2:
+        d = _mm256_sub_epi16(x, _mm256_set1_epi16((short)c));
+        return _mm256_xor_si256(_mm256_add_epi16(d, d), _mm256_srai_epi16(d, 15));
+    case 4:
+        d = _mm256_sub_epi32(x, _mm256_set1_epi32((int)c));
+        return _mm256_xor_si256(_mm256_add_epi32(d, d), _mm256_srai_epi32(d, 31));
+    default:
+        d = _mm256_sub_epi64(x, _mm256_set1_epi64x((long long)c));
+        return _mm256_xor_si256(_mm256_add_epi64(d, d), _mm256_shuffle_epi32(_mm256_srai_epi32(d, 31), 0xf5));
+    }
+}
+
+NSHUF_TARGET("avx2")
+NSHUF_INLINE __m256i nshuf_zz_dec_avx2(int zz, size_t es, __m256i z, uint64_t c) {
+    const __m256i zero = _mm256_setzero_si256();
+    if (!zz)
+        return z;
+    switch (es) {
+    case 1:
+        z = _mm256_xor_si256(_mm256_and_si256(_mm256_srli_epi16(z, 1), _mm256_set1_epi8(0x7f)),
+                             _mm256_sub_epi8(zero, _mm256_and_si256(z, _mm256_set1_epi8(1))));
+        return _mm256_add_epi8(z, _mm256_set1_epi8((char)c));
+    case 2:
+        z = _mm256_xor_si256(_mm256_srli_epi16(z, 1), _mm256_srai_epi16(_mm256_slli_epi16(z, 15), 15));
+        return _mm256_add_epi16(z, _mm256_set1_epi16((short)c));
+    case 4:
+        z = _mm256_xor_si256(_mm256_srli_epi32(z, 1), _mm256_srai_epi32(_mm256_slli_epi32(z, 31), 31));
+        return _mm256_add_epi32(z, _mm256_set1_epi32((int)c));
+    default:
+        z = _mm256_xor_si256(_mm256_srli_epi64(z, 1),
+                             _mm256_sub_epi64(zero, _mm256_and_si256(z, _mm256_set1_epi64x(1))));
+        return _mm256_add_epi64(z, _mm256_set1_epi64x((long long)c));
+    }
+}
+
+NSHUF_TARGET("avx2")
+NSHUF_INLINE void nshuf_trans_bit_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                            const uint8_t *NSHUF_RESTRICT in,
+                                            size_t n, size_t plane_stride,
+                                            int zz, uint64_t center) {
     const size_t p = n / 8;
     size_t i = 0;
 
@@ -508,7 +633,7 @@ static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
         NSHUF_ALIGN64 uint32_t tile[8][16];
         for (; i + 64 <= p; i += 64) {
             for (size_t k = 0; k < 16; k++) {
-                __m256i u = _mm256_loadu_si256((const __m256i *)(in + (i + k * 4) * 8));
+                __m256i u = nshuf_zz_enc_avx2(zz, 1, _mm256_loadu_si256((const __m256i *)(in + (i + k * 4) * 8)), center);
                 tile[7][k] = (uint32_t)_mm256_movemask_epi8(u);
                 NSHUF_UNROLL(7)
                 for (int b = 6; b >= 0; b--) {
@@ -526,7 +651,7 @@ static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
         }
     }
     for (; i + 4 <= p; i += 4) {
-        __m256i u = _mm256_loadu_si256((const __m256i *)(in + i * 8));
+        __m256i u = nshuf_zz_enc_avx2(zz, 1, _mm256_loadu_si256((const __m256i *)(in + i * 8)), center);
         nshuf_store32(out + 7 * plane_stride + i, (uint32_t)_mm256_movemask_epi8(u));
         NSHUF_UNROLL(7)
         for (int b = 6; b >= 0; b--) {
@@ -536,13 +661,15 @@ static void nshuf_trans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
         }
     }
     if (i < p)
-        nshuf_trans_bit_scalar(out + i, in + i * 8, (p - i) * 8, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_trans_bit_scalar, out + i, in + i * 8, (p - i) * 8, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_trans_bit_avx2)
 
 NSHUF_TARGET("avx2")
-static void nshuf_untrans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
-                                   const uint8_t *NSHUF_RESTRICT in,
-                                   size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_bit_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                              const uint8_t *NSHUF_RESTRICT in,
+                                              size_t n, size_t plane_stride,
+                                              int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m256i perm = _mm256_set_epi32(7, 3, 6, 2, 5, 1, 4, 0);
     const __m256i m0 = _mm256_set1_epi64x(0x00aa00aa00aa00aaLL);
@@ -587,8 +714,8 @@ static void nshuf_untrans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
                 v1 = _mm256_and_si256(_mm256_xor_si256(u1, _mm256_srli_epi64(u1, 28)), m2);
                 u0 = _mm256_xor_si256(_mm256_xor_si256(u0, _mm256_slli_epi64(v0, 28)), v0);
                 u1 = _mm256_xor_si256(_mm256_xor_si256(u1, _mm256_slli_epi64(v1, 28)), v1);
-                _mm256_storeu_si256((__m256i *)(out + (i + q * 8) * 8),      u0);
-                _mm256_storeu_si256((__m256i *)(out + (i + q * 8) * 8 + 32), u1);
+                _mm256_storeu_si256((__m256i *)(out + (i + q * 8) * 8),      nshuf_zz_dec_avx2(zz, 1, u0, center));
+                _mm256_storeu_si256((__m256i *)(out + (i + q * 8) * 8 + 32), nshuf_zz_dec_avx2(zz, 1, u1, center));
             }
         }
     }
@@ -619,22 +746,24 @@ static void nshuf_untrans_bit_avx2(uint8_t *NSHUF_RESTRICT out,
         v1 = _mm256_and_si256(_mm256_xor_si256(u1, _mm256_srli_epi64(u1, 28)), m2);
         u0 = _mm256_xor_si256(_mm256_xor_si256(u0, _mm256_slli_epi64(v0, 28)), v0);
         u1 = _mm256_xor_si256(_mm256_xor_si256(u1, _mm256_slli_epi64(v1, 28)), v1);
-        _mm256_storeu_si256((__m256i *)(out + i * 8),      u0);
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32), u1);
+        _mm256_storeu_si256((__m256i *)(out + i * 8),      nshuf_zz_dec_avx2(zz, 1, u0, center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32), nshuf_zz_dec_avx2(zz, 1, u1, center));
     }
     if (i < p)
-        nshuf_untrans_bit_scalar(out + i * 8, in + i, (p - i) * 8, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_untrans_bit_scalar, out + i * 8, in + i, (p - i) * 8, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_untrans_bit_avx2)
 
 NSHUF_TARGET("avx2")
-static void nshuf_trans_byte_2_avx2(uint8_t *NSHUF_RESTRICT out,
-                                    const uint8_t *NSHUF_RESTRICT in,
-                                    size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_2_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride,
+                                               int zz, uint64_t center) {
     const __m256i mask = _mm256_set1_epi16(0x00ff);
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
-        const __m256i a0 = _mm256_loadu_si256((const __m256i *)(in + i * 2));
-        const __m256i a1 = _mm256_loadu_si256((const __m256i *)(in + i * 2 + 32));
+        const __m256i a0 = nshuf_zz_enc_avx2(zz, 2, _mm256_loadu_si256((const __m256i *)(in + i * 2)), center);
+        const __m256i a1 = nshuf_zz_enc_avx2(zz, 2, _mm256_loadu_si256((const __m256i *)(in + i * 2 + 32)), center);
         const __m256i u0 = _mm256_permute2x128_si256(a0, a1, 0x20);
         const __m256i u1 = _mm256_permute2x128_si256(a0, a1, 0x31);
         _mm256_storeu_si256((__m256i *)(out + 0 * plane_stride + i),
@@ -643,38 +772,42 @@ static void nshuf_trans_byte_2_avx2(uint8_t *NSHUF_RESTRICT out,
                             _mm256_packus_epi16(_mm256_srli_epi16(u0, 8),   _mm256_srli_epi16(u1, 8)));
     }
     if (i < n)
-        NSHUF_CALL_SSE2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_CALL_SSE2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_trans_byte_2_avx2)
 
 NSHUF_TARGET("avx2")
-static void nshuf_untrans_byte_2_avx2(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_2_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
         const __m256i u0 = _mm256_permute4x64_epi64(_mm256_loadu_si256((const __m256i *)(in + 0 * plane_stride + i)), 0xd8);
         const __m256i u1 = _mm256_permute4x64_epi64(_mm256_loadu_si256((const __m256i *)(in + 1 * plane_stride + i)), 0xd8);
-        _mm256_storeu_si256((__m256i *)(out + i * 2),      _mm256_unpacklo_epi8(u0, u1));
-        _mm256_storeu_si256((__m256i *)(out + i * 2 + 32), _mm256_unpackhi_epi8(u0, u1));
+        _mm256_storeu_si256((__m256i *)(out + i * 2),      nshuf_zz_dec_avx2(zz, 2, _mm256_unpacklo_epi8(u0, u1), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 2 + 32), nshuf_zz_dec_avx2(zz, 2, _mm256_unpackhi_epi8(u0, u1), center));
     }
     if (i < n)
-        NSHUF_CALL_SSE2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_CALL_SSE2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_untrans_byte_2_avx2)
 
 /* 32 elements (128B) per iteration with 4 full 256-bit stores. */
 NSHUF_TARGET("avx2")
-static void nshuf_trans_byte_4_avx2(uint8_t *NSHUF_RESTRICT out,
-                                    const uint8_t *NSHUF_RESTRICT in,
-                                    size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_4_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride,
+                                               int zz, uint64_t center) {
     const __m256i shuf = _mm256_set_epi64x(0x0f0b07030e0a0602LL, 0x0d0905010c080400LL,
                                            0x0f0b07030e0a0602LL, 0x0d0905010c080400LL);
     const __m256i perm = _mm256_set_epi32(7, 3, 6, 2, 5, 1, 4, 0);
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
-        const __m256i s0 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 4 + 0)),  shuf);
-        const __m256i s1 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 4 + 32)), shuf);
-        const __m256i s2 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 4 + 64)), shuf);
-        const __m256i s3 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 4 + 96)), shuf);
+        const __m256i s0 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 4, _mm256_loadu_si256((const __m256i *)(in + i * 4 + 0)), center),  shuf);
+        const __m256i s1 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 4, _mm256_loadu_si256((const __m256i *)(in + i * 4 + 32)), center), shuf);
+        const __m256i s2 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 4, _mm256_loadu_si256((const __m256i *)(in + i * 4 + 64)), center), shuf);
+        const __m256i s3 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 4, _mm256_loadu_si256((const __m256i *)(in + i * 4 + 96)), center), shuf);
         const __m256i u0 = _mm256_unpacklo_epi32(s0, s1), u1 = _mm256_unpackhi_epi32(s0, s1);
         const __m256i u2 = _mm256_unpacklo_epi32(s2, s3), u3 = _mm256_unpackhi_epi32(s2, s3);
         _mm256_storeu_si256((__m256i *)(out + 0 * plane_stride + i),
@@ -687,13 +820,15 @@ static void nshuf_trans_byte_4_avx2(uint8_t *NSHUF_RESTRICT out,
                             _mm256_permutevar8x32_epi32(_mm256_unpackhi_epi64(u1, u3), perm));
     }
     if (i < n)
-        NSHUF_CALL_SSE2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_CALL_SSE2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_trans_byte_4_avx2)
 
 NSHUF_TARGET("avx2")
-static void nshuf_untrans_byte_4_avx2(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_4_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
         const __m256i a0 = _mm256_loadu_si256((const __m256i *)(in + 0 * plane_stride + i));
@@ -704,34 +839,36 @@ static void nshuf_untrans_byte_4_avx2(uint8_t *NSHUF_RESTRICT out,
         const __m256i u2 = _mm256_unpacklo_epi8(a2, a3), u3 = _mm256_unpackhi_epi8(a2, a3);
         const __m256i v0 = _mm256_unpacklo_epi16(u0, u2), v1 = _mm256_unpackhi_epi16(u0, u2);
         const __m256i v2 = _mm256_unpacklo_epi16(u1, u3), v3 = _mm256_unpackhi_epi16(u1, u3);
-        _mm256_storeu_si256((__m256i *)(out + i * 4 + 0),  _mm256_permute2x128_si256(v0, v1, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + i * 4 + 32), _mm256_permute2x128_si256(v2, v3, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + i * 4 + 64), _mm256_permute2x128_si256(v0, v1, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + i * 4 + 96), _mm256_permute2x128_si256(v2, v3, 0x31));
+        _mm256_storeu_si256((__m256i *)(out + i * 4 + 0),  nshuf_zz_dec_avx2(zz, 4, _mm256_permute2x128_si256(v0, v1, 0x20), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 4 + 32), nshuf_zz_dec_avx2(zz, 4, _mm256_permute2x128_si256(v2, v3, 0x20), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 4 + 64), nshuf_zz_dec_avx2(zz, 4, _mm256_permute2x128_si256(v0, v1, 0x31), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 4 + 96), nshuf_zz_dec_avx2(zz, 4, _mm256_permute2x128_si256(v2, v3, 0x31), center));
     }
     if (i < n)
-        NSHUF_CALL_SSE2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_CALL_SSE2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_untrans_byte_4_avx2)
 
 /* 32 elements (256B) per iteration in AVX2. */
 NSHUF_TARGET("avx2")
-static void nshuf_trans_byte_8_avx2(uint8_t *NSHUF_RESTRICT out,
-                                    const uint8_t *NSHUF_RESTRICT in,
-                                    size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_8_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride,
+                                               int zz, uint64_t center) {
     const __m256i shuf8 = _mm256_set_epi64x(0x0f070e060d050c04LL, 0x0b030a0209010800LL,
                                             0x0f070e060d050c04LL, 0x0b030a0209010800LL);
     const __m256i shuf_fix = _mm256_set_epi64x(0x0f0e07060d0c0504LL, 0x0b0a030209080100LL,
                                                0x0f0e07060d0c0504LL, 0x0b0a030209080100LL);
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
-        const __m256i s0 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 0)), shuf8);
-        const __m256i s1 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 1)), shuf8);
-        const __m256i s2 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 2)), shuf8);
-        const __m256i s3 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 3)), shuf8);
-        const __m256i s4 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 4)), shuf8);
-        const __m256i s5 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 5)), shuf8);
-        const __m256i s6 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 6)), shuf8);
-        const __m256i s7 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 7)), shuf8);
+        const __m256i s0 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 0)), center), shuf8);
+        const __m256i s1 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 1)), center), shuf8);
+        const __m256i s2 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 2)), center), shuf8);
+        const __m256i s3 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 3)), center), shuf8);
+        const __m256i s4 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 4)), center), shuf8);
+        const __m256i s5 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 5)), center), shuf8);
+        const __m256i s6 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 6)), center), shuf8);
+        const __m256i s7 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 7)), center), shuf8);
         const __m256i u0 = _mm256_unpacklo_epi16(s0, s1), u1 = _mm256_unpackhi_epi16(s0, s1);
         const __m256i u2 = _mm256_unpacklo_epi16(s2, s3), u3 = _mm256_unpackhi_epi16(s2, s3);
         const __m256i u4 = _mm256_unpacklo_epi16(s4, s5), u5 = _mm256_unpackhi_epi16(s4, s5);
@@ -754,13 +891,15 @@ static void nshuf_trans_byte_8_avx2(uint8_t *NSHUF_RESTRICT out,
         _mm256_storeu_si256((__m256i *)(out + 7 * plane_stride + i), _mm256_permute2x128_si256(w3, w7, 0x31));
     }
     if (i < n)
-        NSHUF_CALL_SSE2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride);
+        NSHUF_CALL_SSE2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_trans_byte_8_avx2)
 
 NSHUF_TARGET("avx2")
-static void nshuf_untrans_byte_8_avx2(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_8_avx2_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
         const __m256i a0 = _mm256_loadu_si256((const __m256i *)(in + 0 * plane_stride + i));
@@ -783,18 +922,19 @@ static void nshuf_untrans_byte_8_avx2(uint8_t *NSHUF_RESTRICT out,
         const __m256i w2 = _mm256_unpacklo_epi32(v1, v5), w3 = _mm256_unpackhi_epi32(v1, v5);
         const __m256i w4 = _mm256_unpacklo_epi32(v2, v6), w5 = _mm256_unpackhi_epi32(v2, v6);
         const __m256i w6 = _mm256_unpacklo_epi32(v3, v7), w7 = _mm256_unpackhi_epi32(v3, v7);
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 0), _mm256_permute2x128_si256(w0, w1, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 1), _mm256_permute2x128_si256(w2, w3, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 2), _mm256_permute2x128_si256(w4, w5, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 3), _mm256_permute2x128_si256(w6, w7, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 4), _mm256_permute2x128_si256(w0, w1, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 5), _mm256_permute2x128_si256(w2, w3, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 6), _mm256_permute2x128_si256(w4, w5, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 7), _mm256_permute2x128_si256(w6, w7, 0x31));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 0), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w0, w1, 0x20), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 1), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w2, w3, 0x20), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 2), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w4, w5, 0x20), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 3), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w6, w7, 0x20), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 4), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w0, w1, 0x31), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 5), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w2, w3, 0x31), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 6), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w4, w5, 0x31), center));
+        _mm256_storeu_si256((__m256i *)(out + i * 8 + 32 * 7), nshuf_zz_dec_avx2(zz, 8, _mm256_permute2x128_si256(w6, w7, 0x31), center));
     }
     if (i < n)
-        NSHUF_CALL_SSE2(untrans_byte_8, out + i * 8, in + i, n - i, plane_stride);
+        NSHUF_CALL_SSE2(untrans_byte_8, out + i * 8, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_untrans_byte_8_avx2)
 
 NSHUF_OPS_DECL neoshuf_ops_avx2 = {
     "avx2",
@@ -806,7 +946,15 @@ NSHUF_OPS_DECL neoshuf_ops_avx2 = {
     nshuf_trans_byte_4_avx2,
     nshuf_untrans_byte_4_avx2,
     nshuf_trans_byte_8_avx2,
-    nshuf_untrans_byte_8_avx2
+    nshuf_untrans_byte_8_avx2,
+    nshuf_trans_bit_avx2_zz,
+    nshuf_untrans_bit_avx2_zz,
+    nshuf_trans_byte_2_avx2_zz,
+    nshuf_untrans_byte_2_avx2_zz,
+    nshuf_trans_byte_4_avx2_zz,
+    nshuf_untrans_byte_4_avx2_zz,
+    nshuf_trans_byte_8_avx2_zz,
+    nshuf_untrans_byte_8_avx2_zz
 };
 #endif /* NEOSHUF_EMIT_AVX2 */
 
@@ -816,9 +964,10 @@ NSHUF_OPS_DECL neoshuf_ops_avx2 = {
 #if NEOSHUF_EMIT_AVX2_GFNI
 
 NSHUF_TARGET("avx2,gfni")
-static void nshuf_trans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
-                                      const uint8_t *NSHUF_RESTRICT in,
-                                      size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_bit_avx2_gfni_impl(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride,
+                                                 int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m256i bswap64 = _mm256_set_epi64x(0x08090a0b0c0d0e0fLL, 0x0001020304050607LL,
                                               0x08090a0b0c0d0e0fLL, 0x0001020304050607LL);
@@ -837,7 +986,7 @@ static void nshuf_trans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
                 __m256i s[8];
                 NSHUF_UNROLL(8)
                 for (size_t k = 0; k < 8; k++) {
-                    const __m256i a = _mm256_loadu_si256((const __m256i *)(src + k * 32));
+                    const __m256i a = nshuf_zz_enc_avx2(zz, 1, _mm256_loadu_si256((const __m256i *)(src + k * 32)), center);
                     const __m256i u = _mm256_gf2p8affine_epi64_epi8(i8, _mm256_shuffle_epi8(a, bswap64), 0);
                     s[k] = _mm256_shuffle_epi8(u, shuf2);
                 }
@@ -888,13 +1037,15 @@ static void nshuf_trans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
         }
     }
     if (i < p)
-        nshuf_trans_bit_avx2(out + i, in + i * 8, (p - i) * 8, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_trans_bit_avx2, out + i, in + i * 8, (p - i) * 8, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2,gfni") static, nshuf_trans_bit_avx2_gfni)
 
 NSHUF_TARGET("avx2,gfni")
-static void nshuf_untrans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
-                                        const uint8_t *NSHUF_RESTRICT in,
-                                        size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_bit_avx2_gfni_impl(uint8_t *NSHUF_RESTRICT out,
+                                                   const uint8_t *NSHUF_RESTRICT in,
+                                                   size_t n, size_t plane_stride,
+                                                   int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m256i i8 = _mm256_set1_epi64x((long long)0x8040201008040201ULL);
     size_t i = 0;
@@ -939,20 +1090,21 @@ static void nshuf_untrans_bit_avx2_gfni(uint8_t *NSHUF_RESTRICT out,
                 const __m256i w6 = _mm256_gf2p8affine_epi64_epi8(i8, _mm256_unpacklo_epi32(v3, v7), 0);
                 const __m256i w7 = _mm256_gf2p8affine_epi64_epi8(i8, _mm256_unpackhi_epi32(v3, v7), 0);
                 uint8_t *dst = out + (i + off) * 8;
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 0), _mm256_permute2x128_si256(w0, w1, 0x20));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 1), _mm256_permute2x128_si256(w2, w3, 0x20));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 2), _mm256_permute2x128_si256(w4, w5, 0x20));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 3), _mm256_permute2x128_si256(w6, w7, 0x20));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 4), _mm256_permute2x128_si256(w0, w1, 0x31));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 5), _mm256_permute2x128_si256(w2, w3, 0x31));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 6), _mm256_permute2x128_si256(w4, w5, 0x31));
-                _mm256_storeu_si256((__m256i *)(dst + 32 * 7), _mm256_permute2x128_si256(w6, w7, 0x31));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 0), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w0, w1, 0x20), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 1), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w2, w3, 0x20), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 2), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w4, w5, 0x20), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 3), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w6, w7, 0x20), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 4), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w0, w1, 0x31), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 5), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w2, w3, 0x31), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 6), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w4, w5, 0x31), center));
+                _mm256_storeu_si256((__m256i *)(dst + 32 * 7), nshuf_zz_dec_avx2(zz, 1, _mm256_permute2x128_si256(w6, w7, 0x31), center));
             }
         }
     }
     if (i < p)
-        nshuf_untrans_bit_avx2(out + i * 8, in + i, (p - i) * 8, plane_stride);
+        NSHUF_ZZ_CALL(nshuf_untrans_bit_avx2, out + i * 8, in + i, (p - i) * 8, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2,gfni") static, nshuf_untrans_bit_avx2_gfni)
 
 NSHUF_OPS_DECL neoshuf_ops_avx2_gfni = {
     "avx2_gfni",
@@ -964,9 +1116,71 @@ NSHUF_OPS_DECL neoshuf_ops_avx2_gfni = {
     nshuf_trans_byte_4_avx2,
     nshuf_untrans_byte_4_avx2,
     nshuf_trans_byte_8_avx2,
-    nshuf_untrans_byte_8_avx2
+    nshuf_untrans_byte_8_avx2,
+    nshuf_trans_bit_avx2_gfni_zz,
+    nshuf_untrans_bit_avx2_gfni_zz,
+    nshuf_trans_byte_2_avx2_zz,
+    nshuf_untrans_byte_2_avx2_zz,
+    nshuf_trans_byte_4_avx2_zz,
+    nshuf_untrans_byte_4_avx2_zz,
+    nshuf_trans_byte_8_avx2_zz,
+    nshuf_untrans_byte_8_avx2_zz
 };
 #endif /* NEOSHUF_EMIT_AVX2_GFNI */
+
+/* =========================================================================
+ * AVX-512 centre + zigzag helpers (shared by the AVX-512BW and VBMI tiers)
+ * ========================================================================= */
+#if NEOSHUF_EMIT_AVX512BW || NEOSHUF_EMIT_AVX512VBMI_GFNI
+
+/*
+ * Centre + zigzag on lanes of `es` bytes (1, 2, 4, 8): nshuf_zz_enc_* after a
+ * load, nshuf_zz_dec_* before a store (see nshuf_zz_enc / nshuf_zz_dec).
+ * Identity when zz == 0; zz and es are constants at every call site.
+ */
+NSHUF_TARGET("avx512bw,avx512vl")
+NSHUF_INLINE __m512i nshuf_zz_enc_avx512(int zz, size_t es, __m512i x, uint64_t c) {
+    __m512i d;
+    if (!zz)
+        return x;
+    switch (es) {
+    case 1:
+        d = _mm512_sub_epi8(x, _mm512_set1_epi8((char)c));
+        return _mm512_xor_si512(_mm512_add_epi8(d, d), _mm512_movm_epi8(_mm512_movepi8_mask(d)));
+    case 2:
+        d = _mm512_sub_epi16(x, _mm512_set1_epi16((short)c));
+        return _mm512_xor_si512(_mm512_add_epi16(d, d), _mm512_srai_epi16(d, 15));
+    case 4:
+        d = _mm512_sub_epi32(x, _mm512_set1_epi32((int)c));
+        return _mm512_xor_si512(_mm512_add_epi32(d, d), _mm512_srai_epi32(d, 31));
+    default:
+        d = _mm512_sub_epi64(x, _mm512_set1_epi64((long long)c));
+        return _mm512_xor_si512(_mm512_add_epi64(d, d), _mm512_srai_epi64(d, 63));
+    }
+}
+
+NSHUF_TARGET("avx512bw,avx512vl")
+NSHUF_INLINE __m512i nshuf_zz_dec_avx512(int zz, size_t es, __m512i z, uint64_t c) {
+    if (!zz)
+        return z;
+    switch (es) {
+    case 1:
+        z = _mm512_xor_si512(_mm512_and_si512(_mm512_srli_epi16(z, 1), _mm512_set1_epi8(0x7f)),
+                             _mm512_sub_epi8(_mm512_setzero_si512(), _mm512_and_si512(z, _mm512_set1_epi8(1))));
+        return _mm512_add_epi8(z, _mm512_set1_epi8((char)c));
+    case 2:
+        z = _mm512_xor_si512(_mm512_srli_epi16(z, 1), _mm512_srai_epi16(_mm512_slli_epi16(z, 15), 15));
+        return _mm512_add_epi16(z, _mm512_set1_epi16((short)c));
+    case 4:
+        z = _mm512_xor_si512(_mm512_srli_epi32(z, 1), _mm512_srai_epi32(_mm512_slli_epi32(z, 31), 31));
+        return _mm512_add_epi32(z, _mm512_set1_epi32((int)c));
+    default:
+        z = _mm512_xor_si512(_mm512_srli_epi64(z, 1), _mm512_srai_epi64(_mm512_slli_epi64(z, 63), 63));
+        return _mm512_add_epi64(z, _mm512_set1_epi64((long long)c));
+    }
+}
+
+#endif /* NEOSHUF_EMIT_AVX512BW || NEOSHUF_EMIT_AVX512VBMI_GFNI */
 
 /* =========================================================================
  * AVX-512BW kernels (8x8 qword cache-line tiling + 512-bit 2/4B byte xpose)
@@ -985,9 +1199,10 @@ NSHUF_INLINE uint64_t nshuf_mm_cvtsi128_u64(__m128i a) {
 }
 
 NSHUF_TARGET("avx512bw,avx512vl")
-static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
-                                     const uint8_t *NSHUF_RESTRICT in,
-                                     size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_bit_avx512bw_impl(uint8_t *NSHUF_RESTRICT out,
+                                                const uint8_t *NSHUF_RESTRICT in,
+                                                size_t n, size_t plane_stride,
+                                                int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m512i c0 = _mm512_set1_epi8(0x01);
     const __m512i c1 = _mm512_set1_epi8(0x02);
@@ -1003,7 +1218,7 @@ static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
         for (; i + 64 <= p; i += 64) {
             NSHUF_UNROLL(8)
             for (size_t k = 0; k < 8; k++) {
-                const __m512i a = _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8));
+                const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8)), center);
                 tile[0][k] = (uint64_t)_mm512_test_epi8_mask(a, c0);
                 tile[1][k] = (uint64_t)_mm512_test_epi8_mask(a, c1);
                 tile[2][k] = (uint64_t)_mm512_test_epi8_mask(a, c2);
@@ -1020,7 +1235,7 @@ static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
         }
     }
     for (; i + 8 <= p; i += 8) {
-        const __m512i a = _mm512_loadu_si512((const void *)(in + i * 8));
+        const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + i * 8)), center);
         nshuf_store64(out + 0 * plane_stride + i, (uint64_t)_mm512_test_epi8_mask(a, c0));
         nshuf_store64(out + 1 * plane_stride + i, (uint64_t)_mm512_test_epi8_mask(a, c1));
         nshuf_store64(out + 2 * plane_stride + i, (uint64_t)_mm512_test_epi8_mask(a, c2));
@@ -1032,7 +1247,7 @@ static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
     }
     if (i < p) {
         const __mmask8 km = (__mmask8)((1U << (p - i)) - 1U);
-        const __m512i a = _mm512_maskz_loadu_epi64(km, (const void *)(in + i * 8));
+        const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_maskz_loadu_epi64(km, (const void *)(in + i * 8)), center);
         _mm_mask_storeu_epi8(out + 0 * plane_stride + i, km, _mm_set_epi64x(0, (long long)_mm512_test_epi8_mask(a, c0)));
         _mm_mask_storeu_epi8(out + 1 * plane_stride + i, km, _mm_set_epi64x(0, (long long)_mm512_test_epi8_mask(a, c1)));
         _mm_mask_storeu_epi8(out + 2 * plane_stride + i, km, _mm_set_epi64x(0, (long long)_mm512_test_epi8_mask(a, c2)));
@@ -1043,6 +1258,7 @@ static void nshuf_trans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
         _mm_mask_storeu_epi8(out + 7 * plane_stride + i, km, _mm_set_epi64x(0, (long long)_mm512_movepi8_mask(a)));
     }
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vl") static, nshuf_trans_bit_avx512bw)
 
 #if defined(__GNUC__)
 /* Avoid GCC/LLVM vpaddb false dependency chain bugs (llvm-project#65205). */
@@ -1057,9 +1273,10 @@ NSHUF_INLINE __m512i nshuf_mask_add_epi8(__m512i src, __mmask64 k, __m512i a, __
 #endif
 
 NSHUF_TARGET("avx512bw,avx512vl")
-static void nshuf_untrans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
-                                       const uint8_t *NSHUF_RESTRICT in,
-                                       size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_bit_avx512bw_impl(uint8_t *NSHUF_RESTRICT out,
+                                                  const uint8_t *NSHUF_RESTRICT in,
+                                                  size_t n, size_t plane_stride,
+                                                  int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m512i c0 = _mm512_set1_epi8(0x01);
     const __m512i c1 = _mm512_set1_epi8(0x02);
@@ -1088,7 +1305,7 @@ static void nshuf_untrans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
                 u = nshuf_mask_add_epi8(u, (__mmask64)tile[5][k], u, c5);
                 u = nshuf_mask_add_epi8(u, (__mmask64)tile[6][k], u, c6);
                 u = nshuf_mask_add_epi8(u, (__mmask64)tile[7][k], u, c7);
-                _mm512_storeu_si512((void *)(out + (i + k * 8) * 8), u);
+                _mm512_storeu_si512((void *)(out + (i + k * 8) * 8), nshuf_zz_dec_avx512(zz, 1, u, center));
             }
         }
     }
@@ -1109,7 +1326,7 @@ static void nshuf_untrans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
         u = nshuf_mask_add_epi8(u, a5, u, c5);
         u = nshuf_mask_add_epi8(u, a6, u, c6);
         u = nshuf_mask_add_epi8(u, a7, u, c7);
-        _mm512_storeu_si512((void *)(out + i * 8), u);
+        _mm512_storeu_si512((void *)(out + i * 8), nshuf_zz_dec_avx512(zz, 1, u, center));
     }
     if (i < p) {
         const __mmask8 km = (__mmask8)((1U << (p - i)) - 1U);
@@ -1129,58 +1346,64 @@ static void nshuf_untrans_bit_avx512bw(uint8_t *NSHUF_RESTRICT out,
         u = nshuf_mask_add_epi8(u, a5, u, c5);
         u = nshuf_mask_add_epi8(u, a6, u, c6);
         u = nshuf_mask_add_epi8(u, a7, u, c7);
-        _mm512_mask_storeu_epi64((void *)(out + i * 8), km, u);
+        _mm512_mask_storeu_epi64((void *)(out + i * 8), km, nshuf_zz_dec_avx512(zz, 1, u, center));
     }
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vl") static, nshuf_untrans_bit_avx512bw)
 
 NSHUF_TARGET("avx512bw,avx512vl")
-static void nshuf_trans_byte_2_avx512bw(uint8_t *NSHUF_RESTRICT out,
-                                        const uint8_t *NSHUF_RESTRICT in,
-                                        size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_2_avx512bw_impl(uint8_t *NSHUF_RESTRICT out,
+                                                   const uint8_t *NSHUF_RESTRICT in,
+                                                   size_t n, size_t plane_stride,
+                                                   int zz, uint64_t center) {
     const __m512i mask = _mm512_set1_epi16(0x00ff);
     const __m512i perm = _mm512_set_epi64(7, 5, 3, 1, 6, 4, 2, 0);
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
-        const __m512i a0 = _mm512_loadu_si512((const void *)(in + i * 2));
-        const __m512i a1 = _mm512_loadu_si512((const void *)(in + i * 2 + 64));
+        const __m512i a0 = nshuf_zz_enc_avx512(zz, 2, _mm512_loadu_si512((const void *)(in + i * 2)), center);
+        const __m512i a1 = nshuf_zz_enc_avx512(zz, 2, _mm512_loadu_si512((const void *)(in + i * 2 + 64)), center);
         const __m512i p0 = _mm512_packus_epi16(_mm512_and_si512(a0, mask), _mm512_and_si512(a1, mask));
         const __m512i p1 = _mm512_packus_epi16(_mm512_srli_epi16(a0, 8),   _mm512_srli_epi16(a1, 8));
         _mm512_storeu_si512((void *)(out + 0 * plane_stride + i), _mm512_permutexvar_epi64(perm, p0));
         _mm512_storeu_si512((void *)(out + 1 * plane_stride + i), _mm512_permutexvar_epi64(perm, p1));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vl") static, nshuf_trans_byte_2_avx512bw)
 
 NSHUF_TARGET("avx512bw,avx512vl")
-static void nshuf_untrans_byte_2_avx512bw(uint8_t *NSHUF_RESTRICT out,
-                                          const uint8_t *NSHUF_RESTRICT in,
-                                          size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_2_avx512bw_impl(uint8_t *NSHUF_RESTRICT out,
+                                                     const uint8_t *NSHUF_RESTRICT in,
+                                                     size_t n, size_t plane_stride,
+                                                     int zz, uint64_t center) {
     const __m512i perm = _mm512_set_epi64(7, 3, 6, 2, 5, 1, 4, 0);
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
         const __m512i u0 = _mm512_permutexvar_epi64(perm, _mm512_loadu_si512((const void *)(in + 0 * plane_stride + i)));
         const __m512i u1 = _mm512_permutexvar_epi64(perm, _mm512_loadu_si512((const void *)(in + 1 * plane_stride + i)));
-        _mm512_storeu_si512((void *)(out + i * 2),      _mm512_unpacklo_epi8(u0, u1));
-        _mm512_storeu_si512((void *)(out + i * 2 + 64), _mm512_unpackhi_epi8(u0, u1));
+        _mm512_storeu_si512((void *)(out + i * 2),      nshuf_zz_dec_avx512(zz, 2, _mm512_unpacklo_epi8(u0, u1), center));
+        _mm512_storeu_si512((void *)(out + i * 2 + 64), nshuf_zz_dec_avx512(zz, 2, _mm512_unpackhi_epi8(u0, u1), center));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vl") static, nshuf_untrans_byte_2_avx512bw)
 
 NSHUF_TARGET("avx512bw,avx512vl")
-static void nshuf_trans_byte_4_avx512bw(uint8_t *NSHUF_RESTRICT out,
-                                        const uint8_t *NSHUF_RESTRICT in,
-                                        size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_4_avx512bw_impl(uint8_t *NSHUF_RESTRICT out,
+                                                   const uint8_t *NSHUF_RESTRICT in,
+                                                   size_t n, size_t plane_stride,
+                                                   int zz, uint64_t center) {
     const __m512i shuf = _mm512_set4_epi64(0x0f0b07030e0a0602LL, 0x0d0905010c080400LL,
                                            0x0f0b07030e0a0602LL, 0x0d0905010c080400LL);
     const __m512i perm = _mm512_set_epi32(15, 11, 7, 3, 14, 10, 6, 2, 13, 9, 5, 1, 12, 8, 4, 0);
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
-        const __m512i s0 = _mm512_shuffle_epi8(_mm512_loadu_si512((const void *)(in + i * 4 + 64 * 0)), shuf);
-        const __m512i s1 = _mm512_shuffle_epi8(_mm512_loadu_si512((const void *)(in + i * 4 + 64 * 1)), shuf);
-        const __m512i s2 = _mm512_shuffle_epi8(_mm512_loadu_si512((const void *)(in + i * 4 + 64 * 2)), shuf);
-        const __m512i s3 = _mm512_shuffle_epi8(_mm512_loadu_si512((const void *)(in + i * 4 + 64 * 3)), shuf);
+        const __m512i s0 = _mm512_shuffle_epi8(nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 0)), center), shuf);
+        const __m512i s1 = _mm512_shuffle_epi8(nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 1)), center), shuf);
+        const __m512i s2 = _mm512_shuffle_epi8(nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 2)), center), shuf);
+        const __m512i s3 = _mm512_shuffle_epi8(nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 3)), center), shuf);
         const __m512i u0 = _mm512_unpacklo_epi32(s0, s1), u1 = _mm512_unpackhi_epi32(s0, s1);
         const __m512i u2 = _mm512_unpacklo_epi32(s2, s3), u3 = _mm512_unpackhi_epi32(s2, s3);
         _mm512_storeu_si512((void *)(out + 0 * plane_stride + i),
@@ -1193,13 +1416,15 @@ static void nshuf_trans_byte_4_avx512bw(uint8_t *NSHUF_RESTRICT out,
                             _mm512_permutexvar_epi32(perm, _mm512_unpackhi_epi64(u1, u3)));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vl") static, nshuf_trans_byte_4_avx512bw)
 
 NSHUF_TARGET("avx512bw,avx512vl")
-static void nshuf_untrans_byte_4_avx512bw(uint8_t *NSHUF_RESTRICT out,
-                                          const uint8_t *NSHUF_RESTRICT in,
-                                          size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_4_avx512bw_impl(uint8_t *NSHUF_RESTRICT out,
+                                                     const uint8_t *NSHUF_RESTRICT in,
+                                                     size_t n, size_t plane_stride,
+                                                     int zz, uint64_t center) {
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
         const __m512i a0 = _mm512_loadu_si512((const void *)(in + 0 * plane_stride + i));
@@ -1215,14 +1440,15 @@ static void nshuf_untrans_byte_4_avx512bw(uint8_t *NSHUF_RESTRICT out,
         const __m512i t1 = _mm512_shuffle_i64x2(v0, v1, 0xee); /* [v0.2, v0.3, v1.2, v1.3] */
         const __m512i t2 = _mm512_shuffle_i64x2(v2, v3, 0x44); /* [v2.0, v2.1, v3.0, v3.1] */
         const __m512i t3 = _mm512_shuffle_i64x2(v2, v3, 0xee); /* [v2.2, v2.3, v3.2, v3.3] */
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 0), _mm512_shuffle_i64x2(t0, t2, 0x88));
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 1), _mm512_shuffle_i64x2(t0, t2, 0xdd));
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 2), _mm512_shuffle_i64x2(t1, t3, 0x88));
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 3), _mm512_shuffle_i64x2(t1, t3, 0xdd));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 0), nshuf_zz_dec_avx512(zz, 4, _mm512_shuffle_i64x2(t0, t2, 0x88), center));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 1), nshuf_zz_dec_avx512(zz, 4, _mm512_shuffle_i64x2(t0, t2, 0xdd), center));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 2), nshuf_zz_dec_avx512(zz, 4, _mm512_shuffle_i64x2(t1, t3, 0x88), center));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 3), nshuf_zz_dec_avx512(zz, 4, _mm512_shuffle_i64x2(t1, t3, 0xdd), center));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vl") static, nshuf_untrans_byte_4_avx512bw)
 
 #if defined(NEOSHUF_MULTI_TU)
 static void nshuf_trans_byte_8_avx512bw_fwd(uint8_t *NSHUF_RESTRICT out,
@@ -1235,9 +1461,21 @@ static void nshuf_untrans_byte_8_avx512bw_fwd(uint8_t *NSHUF_RESTRICT out,
                                               size_t n, size_t plane_stride) {
     neoshuf_ops_avx2.untrans_byte_8(out, in, n, plane_stride);
 }
+static void nshuf_trans_byte_8_avx512bw_fwd_zz(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride, uint64_t center) {
+    neoshuf_ops_avx2.trans_byte_8_zz(out, in, n, plane_stride, center);
+}
+static void nshuf_untrans_byte_8_avx512bw_fwd_zz(uint8_t *NSHUF_RESTRICT out,
+                                                 const uint8_t *NSHUF_RESTRICT in,
+                                                 size_t n, size_t plane_stride, uint64_t center) {
+    neoshuf_ops_avx2.untrans_byte_8_zz(out, in, n, plane_stride, center);
+}
 #else
-#define nshuf_trans_byte_8_avx512bw_fwd   nshuf_trans_byte_8_avx2
-#define nshuf_untrans_byte_8_avx512bw_fwd nshuf_untrans_byte_8_avx2
+#define nshuf_trans_byte_8_avx512bw_fwd      nshuf_trans_byte_8_avx2
+#define nshuf_untrans_byte_8_avx512bw_fwd    nshuf_untrans_byte_8_avx2
+#define nshuf_trans_byte_8_avx512bw_fwd_zz   nshuf_trans_byte_8_avx2_zz
+#define nshuf_untrans_byte_8_avx512bw_fwd_zz nshuf_untrans_byte_8_avx2_zz
 #endif
 
 NSHUF_OPS_DECL neoshuf_ops_avx512bw = {
@@ -1250,7 +1488,15 @@ NSHUF_OPS_DECL neoshuf_ops_avx512bw = {
     nshuf_trans_byte_4_avx512bw,
     nshuf_untrans_byte_4_avx512bw,
     nshuf_trans_byte_8_avx512bw_fwd,
-    nshuf_untrans_byte_8_avx512bw_fwd
+    nshuf_untrans_byte_8_avx512bw_fwd,
+    nshuf_trans_bit_avx512bw_zz,
+    nshuf_untrans_bit_avx512bw_zz,
+    nshuf_trans_byte_2_avx512bw_zz,
+    nshuf_untrans_byte_2_avx512bw_zz,
+    nshuf_trans_byte_4_avx512bw_zz,
+    nshuf_untrans_byte_4_avx512bw_zz,
+    nshuf_trans_byte_8_avx512bw_fwd_zz,
+    nshuf_untrans_byte_8_avx512bw_fwd_zz
 };
 #endif /* NEOSHUF_EMIT_AVX512BW */
 
@@ -1295,9 +1541,10 @@ NSHUF_INLINE void nshuf_transpose_8x8_u64_avx512(__m512i z[8]) {
     0x3931292119110901LL, 0x3830282018100800LL)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
-                                            const uint8_t *NSHUF_RESTRICT in,
-                                            size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_impl(uint8_t *NSHUF_RESTRICT out,
+                                                       const uint8_t *NSHUF_RESTRICT in,
+                                                       size_t n, size_t plane_stride,
+                                                       int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m512i bswap64 = _mm512_set4_epi64(0x08090a0b0c0d0e0fLL, 0x0001020304050607LL,
                                               0x08090a0b0c0d0e0fLL, 0x0001020304050607LL);
@@ -1309,7 +1556,7 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
         __m512i z[8];
         NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++) {
-            const __m512i a = _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8));
+            const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8)), center);
             const __m512i u = _mm512_gf2p8affine_epi64_epi8(i8, _mm512_shuffle_epi8(a, bswap64), 0);
             z[k] = _mm512_permutexvar_epi8(c_all, u);
         }
@@ -1319,7 +1566,7 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
             _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
     }
     for (; i + 8 <= p; i += 8) {
-        const __m512i a = _mm512_loadu_si512((const void *)(in + i * 8));
+        const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + i * 8)), center);
         const __m512i u = _mm512_gf2p8affine_epi64_epi8(i8, _mm512_shuffle_epi8(a, bswap64), 0);
         const __m512i z = _mm512_permutexvar_epi8(c_all, u);
         NSHUF_ALIGN64 uint64_t q[8];
@@ -1330,7 +1577,7 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
     }
     if (i < p) {
         const __mmask8 km = (__mmask8)((1U << (p - i)) - 1U);
-        const __m512i a = _mm512_maskz_loadu_epi64(km, (const void *)(in + i * 8));
+        const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_maskz_loadu_epi64(km, (const void *)(in + i * 8)), center);
         const __m512i u = _mm512_gf2p8affine_epi64_epi8(i8, _mm512_shuffle_epi8(a, bswap64), 0);
         const __m512i z = _mm512_permutexvar_epi8(c_all, u);
         NSHUF_ALIGN64 uint64_t q[8];
@@ -1341,11 +1588,13 @@ static void nshuf_trans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
                                  _mm_set_epi64x(0, (long long)q[b]));
     }
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_bit_avx512vbmi_gfni)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
-                                              const uint8_t *NSHUF_RESTRICT in,
-                                              size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_bit_avx512vbmi_gfni_impl(uint8_t *NSHUF_RESTRICT out,
+                                                         const uint8_t *NSHUF_RESTRICT in,
+                                                         size_t n, size_t plane_stride,
+                                                         int zz, uint64_t center) {
     const size_t p = n / 8;
     const __m512i i8 = _mm512_set1_epi64((long long)0x8040201008040201ULL);
     const __m512i c_dec = _mm512_set_epi64(
@@ -1365,7 +1614,7 @@ static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
         for (size_t k = 0; k < 8; k++) {
             const __m512i u = _mm512_permutexvar_epi8(c_dec, z[k]);
             _mm512_storeu_si512((void *)(out + (i + k * 8) * 8),
-                                _mm512_gf2p8affine_epi64_epi8(i8, u, 0));
+                                nshuf_zz_dec_avx512(zz, 1, _mm512_gf2p8affine_epi64_epi8(i8, u, 0), center));
         }
     }
     if (i + 8 <= p) {
@@ -1387,7 +1636,7 @@ static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
             const __m256i v1 = NSHUF_MM256_COMBINE(_mm_unpacklo_epi64(a4, a5), _mm_unpacklo_epi64(a6, a7));
             const __m512i u = _mm512_permutex2var_epi8(_mm512_castsi256_si512(v0), c8,
                                                        _mm512_castsi256_si512(v1));
-            _mm512_storeu_si512((void *)(out + i * 8), _mm512_gf2p8affine_epi64_epi8(i8, u, 0));
+            _mm512_storeu_si512((void *)(out + i * 8), nshuf_zz_dec_avx512(zz, 1, _mm512_gf2p8affine_epi64_epi8(i8, u, 0), center));
         }
     }
     if (i < p) {
@@ -1409,14 +1658,16 @@ static void nshuf_untrans_bit_avx512vbmi_gfni(uint8_t *NSHUF_RESTRICT out,
         const __m256i v1 = NSHUF_MM256_COMBINE(_mm_unpacklo_epi64(a4, a5), _mm_unpacklo_epi64(a6, a7));
         const __m512i u = _mm512_permutex2var_epi8(_mm512_castsi256_si512(v0), c8,
                                                    _mm512_castsi256_si512(v1));
-        _mm512_mask_storeu_epi64((void *)(out + i * 8), km, _mm512_gf2p8affine_epi64_epi8(i8, u, 0));
+        _mm512_mask_storeu_epi64((void *)(out + i * 8), km, nshuf_zz_dec_avx512(zz, 1, _mm512_gf2p8affine_epi64_epi8(i8, u, 0), center));
     }
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_bit_avx512vbmi_gfni)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_trans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
-                                          const uint8_t *NSHUF_RESTRICT in,
-                                          size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_2_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+                                                     const uint8_t *NSHUF_RESTRICT in,
+                                                     size_t n, size_t plane_stride,
+                                                     int zz, uint64_t center) {
     const __m512i idx0 = _mm512_set_epi8(
         126, 124, 122, 120, 118, 116, 114, 112, 110, 108, 106, 104, 102, 100, 98, 96,
         94,  92,  90,  88,  86,  84,  82,  80,  78,  76,  74,  72,  70,  68,  66, 64,
@@ -1425,19 +1676,21 @@ static void nshuf_trans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
     const __m512i idx1 = _mm512_add_epi8(idx0, _mm512_set1_epi8(1));
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
-        const __m512i a0 = _mm512_loadu_si512((const void *)(in + i * 2));
-        const __m512i a1 = _mm512_loadu_si512((const void *)(in + i * 2 + 64));
+        const __m512i a0 = nshuf_zz_enc_avx512(zz, 2, _mm512_loadu_si512((const void *)(in + i * 2)), center);
+        const __m512i a1 = nshuf_zz_enc_avx512(zz, 2, _mm512_loadu_si512((const void *)(in + i * 2 + 64)), center);
         _mm512_storeu_si512((void *)(out + 0 * plane_stride + i), _mm512_permutex2var_epi8(a0, idx0, a1));
         _mm512_storeu_si512((void *)(out + 1 * plane_stride + i), _mm512_permutex2var_epi8(a0, idx1, a1));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_byte_2_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_untrans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
-                                            const uint8_t *NSHUF_RESTRICT in,
-                                            size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_2_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+                                                       const uint8_t *NSHUF_RESTRICT in,
+                                                       size_t n, size_t plane_stride,
+                                                       int zz, uint64_t center) {
     const __m512i dec0 = _mm512_set_epi8(
         95, 31, 94, 30, 93, 29, 92, 28, 91, 27, 90, 26, 89, 25, 88, 24,
         87, 23, 86, 22, 85, 21, 84, 20, 83, 19, 82, 18, 81, 17, 80, 16,
@@ -1448,17 +1701,19 @@ static void nshuf_untrans_byte_2_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
     for (; i + 64 <= n; i += 64) {
         const __m512i b0 = _mm512_loadu_si512((const void *)(in + 0 * plane_stride + i));
         const __m512i b1 = _mm512_loadu_si512((const void *)(in + 1 * plane_stride + i));
-        _mm512_storeu_si512((void *)(out + i * 2),      _mm512_permutex2var_epi8(b0, dec0, b1));
-        _mm512_storeu_si512((void *)(out + i * 2 + 64), _mm512_permutex2var_epi8(b0, dec1, b1));
+        _mm512_storeu_si512((void *)(out + i * 2),      nshuf_zz_dec_avx512(zz, 2, _mm512_permutex2var_epi8(b0, dec0, b1), center));
+        _mm512_storeu_si512((void *)(out + i * 2 + 64), nshuf_zz_dec_avx512(zz, 2, _mm512_permutex2var_epi8(b0, dec1, b1), center));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_2, out + i * 2, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_byte_2_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_trans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
-                                          const uint8_t *NSHUF_RESTRICT in,
-                                          size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+                                                     const uint8_t *NSHUF_RESTRICT in,
+                                                     size_t n, size_t plane_stride,
+                                                     int zz, uint64_t center) {
     const __m512i idx01 = _mm512_set_epi8(
         125, 121, 117, 113, 109, 105, 101, 97,  93,  89,  85,  81,  77,  73,  69,  65,
         61,  57,  53,  49,  45,  41,  37,  33,  29,  25,  21,  17,  13,  9,   5,   1,
@@ -1467,10 +1722,10 @@ static void nshuf_trans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
     const __m512i idx23 = _mm512_add_epi8(idx01, _mm512_set1_epi8(2));
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
-        const __m512i a0 = _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 0));
-        const __m512i a1 = _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 1));
-        const __m512i a2 = _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 2));
-        const __m512i a3 = _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 3));
+        const __m512i a0 = nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 0)), center);
+        const __m512i a1 = nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 1)), center);
+        const __m512i a2 = nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 2)), center);
+        const __m512i a3 = nshuf_zz_enc_avx512(zz, 4, _mm512_loadu_si512((const void *)(in + i * 4 + 64 * 3)), center);
         const __m512i t01 = _mm512_permutex2var_epi8(a0, idx01, a1);
         const __m512i u01 = _mm512_permutex2var_epi8(a2, idx01, a3);
         const __m512i t23 = _mm512_permutex2var_epi8(a0, idx23, a1);
@@ -1481,13 +1736,15 @@ static void nshuf_trans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         _mm512_storeu_si512((void *)(out + 3 * plane_stride + i), _mm512_shuffle_i64x2(t23, u23, 0xee));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_byte_4_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_untrans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
-                                            const uint8_t *NSHUF_RESTRICT in,
-                                            size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+                                                       const uint8_t *NSHUF_RESTRICT in,
+                                                       size_t n, size_t plane_stride,
+                                                       int zz, uint64_t center) {
     const __m512i dec0 = _mm512_set_epi8(
         111, 79, 47, 15, 110, 78, 46, 14, 109, 77, 45, 13, 108, 76, 44, 12,
         107, 75, 43, 11, 106, 74, 42, 10, 105, 73, 41, 9,  104, 72, 40, 8,
@@ -1504,39 +1761,43 @@ static void nshuf_untrans_byte_4_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         const __m512i u01 = _mm512_shuffle_i64x2(p0, p1, 0xee);
         const __m512i t23 = _mm512_shuffle_i64x2(p2, p3, 0x44);
         const __m512i u23 = _mm512_shuffle_i64x2(p2, p3, 0xee);
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 0), _mm512_permutex2var_epi8(t01, dec0, t23));
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 1), _mm512_permutex2var_epi8(t01, dec1, t23));
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 2), _mm512_permutex2var_epi8(u01, dec0, u23));
-        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 3), _mm512_permutex2var_epi8(u01, dec1, u23));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 0), nshuf_zz_dec_avx512(zz, 4, _mm512_permutex2var_epi8(t01, dec0, t23), center));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 1), nshuf_zz_dec_avx512(zz, 4, _mm512_permutex2var_epi8(t01, dec1, t23), center));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 2), nshuf_zz_dec_avx512(zz, 4, _mm512_permutex2var_epi8(u01, dec0, u23), center));
+        _mm512_storeu_si512((void *)(out + i * 4 + 64 * 3), nshuf_zz_dec_avx512(zz, 4, _mm512_permutex2var_epi8(u01, dec1, u23), center));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_4, out + i * 4, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_byte_4_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_trans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
-                                          const uint8_t *NSHUF_RESTRICT in,
-                                          size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_trans_byte_8_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+                                                     const uint8_t *NSHUF_RESTRICT in,
+                                                     size_t n, size_t plane_stride,
+                                                     int zz, uint64_t center) {
     const __m512i c_all = NSHUF_AVX512_CALL_ALL;
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
         __m512i z[8];
         NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++)
-            z[k] = _mm512_permutexvar_epi8(c_all, _mm512_loadu_si512((const void *)(in + i * 8 + k * 64)));
+            z[k] = _mm512_permutexvar_epi8(c_all, nshuf_zz_enc_avx512(zz, 8, _mm512_loadu_si512((const void *)(in + i * 8 + k * 64)), center));
         nshuf_transpose_8x8_u64_avx512(z);
         NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
     }
     if (i < n)
-        NSHUF_CALL_AVX2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride);
+        NSHUF_CALL_AVX2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_byte_8_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-static void nshuf_untrans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
-                                            const uint8_t *NSHUF_RESTRICT in,
-                                            size_t n, size_t plane_stride) {
+NSHUF_INLINE void nshuf_untrans_byte_8_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+                                                       const uint8_t *NSHUF_RESTRICT in,
+                                                       size_t n, size_t plane_stride,
+                                                       int zz, uint64_t center) {
     const __m512i c_all = NSHUF_AVX512_CALL_ALL;
     size_t i = 0;
     for (; i + 64 <= n; i += 64) {
@@ -1547,11 +1808,12 @@ static void nshuf_untrans_byte_8_avx512vbmi(uint8_t *NSHUF_RESTRICT out,
         nshuf_transpose_8x8_u64_avx512(z);
         NSHUF_UNROLL(8)
         for (size_t k = 0; k < 8; k++)
-            _mm512_storeu_si512((void *)(out + i * 8 + k * 64), _mm512_permutexvar_epi8(c_all, z[k]));
+            _mm512_storeu_si512((void *)(out + i * 8 + k * 64), nshuf_zz_dec_avx512(zz, 8, _mm512_permutexvar_epi8(c_all, z[k]), center));
     }
     if (i < n)
-        NSHUF_CALL_AVX2(untrans_byte_8, out + i * 8, in + i, n - i, plane_stride);
+        NSHUF_CALL_AVX2(untrans_byte_8, out + i * 8, in + i, n - i, plane_stride, zz, center);
 }
+NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_byte_8_avx512vbmi)
 
 #undef NSHUF_AVX512_CALL_ALL
 
@@ -1565,7 +1827,15 @@ NSHUF_OPS_DECL neoshuf_ops_avx512vbmi_gfni = {
     nshuf_trans_byte_4_avx512vbmi,
     nshuf_untrans_byte_4_avx512vbmi,
     nshuf_trans_byte_8_avx512vbmi,
-    nshuf_untrans_byte_8_avx512vbmi
+    nshuf_untrans_byte_8_avx512vbmi,
+    nshuf_trans_bit_avx512vbmi_gfni_zz,
+    nshuf_untrans_bit_avx512vbmi_gfni_zz,
+    nshuf_trans_byte_2_avx512vbmi_zz,
+    nshuf_untrans_byte_2_avx512vbmi_zz,
+    nshuf_trans_byte_4_avx512vbmi_zz,
+    nshuf_untrans_byte_4_avx512vbmi_zz,
+    nshuf_trans_byte_8_avx512vbmi_zz,
+    nshuf_untrans_byte_8_avx512vbmi_zz
 };
 #endif /* NEOSHUF_EMIT_AVX512VBMI_GFNI */
 

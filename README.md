@@ -17,6 +17,7 @@ Portable multi-architecture SIMD bitshuffle C library (`neoshuf_encode_block` / 
   - **AArch64 NEON (`neon`)**: baseline ARMv8.0-A `<arm_neon.h>` intrinsics (no inline asm, works across Apple Silicon and ARM64 servers): 3-stage `vuzp`/`vzip` + symmetric 3-round lane-wise 8×8 bit-swap (`vbslq_u8` + `vsliq_n_u8`/`vsriq_n_u8`).
   - **POWER8 / POWER9 `ppc64le` (`vsx`)**: pure `<altivec.h>` intrinsics (`vpkuhum`/`vsrh` byte deinterleave, `vec_unpackh`/`vec_unpackl` + `vec_sel` interleave, 3-round `vec_sel`/`vec_sl`/`vec_sr` 8×8 bit transpose, 1024-byte 4K-anti-aliasing tile for `plane_stride % 4096 == 0`). Verified via Clang 18 `ppc64le` cross-compilation (`-mcpu=power8` and `-mcpu=power9`) and host ELFv2 little-endian emulation tests (`tests/test_vsx_emu.c`); awaiting native POWER9 benchmark access.
   - **Scalar (`scalar`)**: portable Hacker's Delight 8×8 fallback.
+- **Optional centre + zigzag** (`neoshuf_encode_block_zz` / `neoshuf_decode_block_zz`, extra `uint64_t center` argument): each element `x` is mapped to `d = x - center`, `z = (d << 1) ^ -(d >> (N-1))` (modulo 2^N, N = 8·`elem_size`) on the fly, then bitshuffled as by `neoshuf_encode_block`, so values near `center` give mostly-zero high bit planes. For `elem_size` = 1, 2, 4, 8 only (others return -1), in every backend's fast path. The zigzag is always applied, so `center` = 0 is not the plain encode. The plain calls and kernels are unchanged: each kernel body is shared by a plain and a `_zz` instantiation.
 
 ## Build & Test
 

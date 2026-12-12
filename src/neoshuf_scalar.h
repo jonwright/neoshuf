@@ -147,6 +147,43 @@ NSHUF_INLINE void nshuf_decode_generic(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
+/*
+ * Centre + zigzag twins of the scalar kernels, written as the reference
+ * definition on top of the plain kernels above (which are unchanged).  They
+ * also serve the SIMD kernels' scalar tails.
+ */
+static inline void nshuf_trans_bit_scalar_zz(uint8_t *NSHUF_RESTRICT out,
+                                             const uint8_t *NSHUF_RESTRICT in,
+                                             size_t n, size_t plane_stride, uint64_t center) {
+    uint8_t tmp[256];
+    for (size_t off = 0; off < n; off += sizeof(tmp)) {
+        const size_t k = n - off < sizeof(tmp) ? n - off : sizeof(tmp);
+        nshuf_zz_elems(tmp, in + off, k, 1, center, 0);
+        nshuf_trans_bit_scalar(out + off / 8, tmp, k, plane_stride);
+    }
+}
+
+static inline void nshuf_untrans_bit_scalar_zz(uint8_t *NSHUF_RESTRICT out,
+                                               const uint8_t *NSHUF_RESTRICT in,
+                                               size_t n, size_t plane_stride, uint64_t center) {
+    nshuf_untrans_bit_scalar(out, in, n, plane_stride);
+    nshuf_zz_elems(out, out, n, 1, center, 1);
+}
+
+#define NSHUF_SCALAR_ZZ_BYTES(name, fn, es)                                     \
+    static inline void name##_zz(uint8_t *NSHUF_RESTRICT out,                   \
+                                 const uint8_t *NSHUF_RESTRICT in,              \
+                                 size_t n, size_t plane_stride, uint64_t center) { \
+        fn(out, in, n, es, plane_stride, center);                               \
+    }
+NSHUF_SCALAR_ZZ_BYTES(nshuf_trans_byte_2_scalar, nshuf_zz_trans_bytes, 2)
+NSHUF_SCALAR_ZZ_BYTES(nshuf_untrans_byte_2_scalar, nshuf_zz_untrans_bytes, 2)
+NSHUF_SCALAR_ZZ_BYTES(nshuf_trans_byte_4_scalar, nshuf_zz_trans_bytes, 4)
+NSHUF_SCALAR_ZZ_BYTES(nshuf_untrans_byte_4_scalar, nshuf_zz_untrans_bytes, 4)
+NSHUF_SCALAR_ZZ_BYTES(nshuf_trans_byte_8_scalar, nshuf_zz_trans_bytes, 8)
+NSHUF_SCALAR_ZZ_BYTES(nshuf_untrans_byte_8_scalar, nshuf_zz_untrans_bytes, 8)
+#undef NSHUF_SCALAR_ZZ_BYTES
+
 #if !defined(NEOSHUF_BUILD_TU_AVX2) && !defined(NEOSHUF_BUILD_TU_AVX512)
 static const struct neoshuf_ops neoshuf_ops_scalar = {
     "scalar",
@@ -158,7 +195,15 @@ static const struct neoshuf_ops neoshuf_ops_scalar = {
     nshuf_trans_byte_4_scalar,
     nshuf_untrans_byte_4_scalar,
     nshuf_trans_byte_8_scalar,
-    nshuf_untrans_byte_8_scalar
+    nshuf_untrans_byte_8_scalar,
+    nshuf_trans_bit_scalar_zz,
+    nshuf_untrans_bit_scalar_zz,
+    nshuf_trans_byte_2_scalar_zz,
+    nshuf_untrans_byte_2_scalar_zz,
+    nshuf_trans_byte_4_scalar_zz,
+    nshuf_untrans_byte_4_scalar_zz,
+    nshuf_trans_byte_8_scalar_zz,
+    nshuf_untrans_byte_8_scalar_zz
 };
 #endif
 
