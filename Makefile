@@ -3,12 +3,16 @@ CXX ?= c++
 CFLAGS ?= -O3 -Wall -Wextra -Werror
 BUILD ?= build
 
-KCB_C ?= ../pac-zstd/third_party/kcb/src/bitshuffle.c
+# kcb reference (bench row and an extra test oracle): the first of these that exists
+KCB_C ?= $(firstword $(wildcard ../pac-zstd/third_party/kcb/src/bitshuffle.c \
+                                ../kalcutter_bitshuffle/src/bitshuffle.c))
 HAS_KCB := $(shell test -f "$(KCB_C)" && echo 1 || echo 0)
 
 INCS = -Iinclude -Isrc
-AVX2_FLAGS = -mavx2 -mgfni
-AVX512_FLAGS = -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl -mavx512vbmi -mgfni
+# Multi-TU: each TU only for its lowest tier; GFNI and VBMI come from
+# per-function target attributes (see NSHUF_TARGET in src/neoshuf_x86.h).
+AVX2_FLAGS = -mavx2
+AVX512_FLAGS = -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl
 
 ifeq ($(HAS_KCB),1)
 REF_OBJ = $(BUILD)/kcb_ref.o
@@ -86,8 +90,12 @@ check-win64: | $(BUILD)
 	x86_64-w64-mingw32-gcc -O3 -std=c99 -Wall -Wextra -Werror -DNEOSHUF_MULTI_TU $(AVX512_FLAGS) $(INCS) -c src/neoshuf_x86_avx512.c -o $(BUILD)/win_avx512.o
 	x86_64-w64-mingw32-gcc -O3 -std=c99 -Wall -Wextra -Werror $(INCS) tests/test_neoshuf.c $(BUILD)/win_sse2.o $(BUILD)/win_avx2.o $(BUILD)/win_avx512.o -o $(BUILD)/test_neoshuf_mt.exe
 
+# BENCH_ARGS: REPS BYTES OFFSET, e.g. make bench BENCH_ARGS="7 4194304 16"
 bench: $(BUILD)/bench_neoshuf
-	$(BUILD)/bench_neoshuf
+ifneq ($(HAS_KCB),1)
+	@echo "note: no kcb source found (set KCB_C=.../bitshuffle.c); benchmarking without the kcb row"
+endif
+	$(BUILD)/bench_neoshuf $(BENCH_ARGS)
 
 clean:
 	rm -rf $(BUILD) build-*
