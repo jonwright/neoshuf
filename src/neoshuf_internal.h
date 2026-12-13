@@ -142,6 +142,23 @@ typedef void (*nshuf_kernel_zz_fn)(uint8_t *NSHUF_RESTRICT out,
                                    size_t n, size_t plane_stride, uint64_t center);
 
 /*
+ * Power-of-two block sizes in the encode bit transposes.  A kernel step makes
+ * one 64-byte line of each of the 8 output planes.  Stored together, those 8
+ * lines fall in one L1D set when plane_stride is (close to) a multiple of
+ * 4 KiB: on an 8-way L1D the burst evicts the whole set, including input
+ * lines already prefetched, which then miss again (seen as ~30% more L2
+ * fills).  Encoding ran 10-30% slower than at nearby non-power-of-two sizes.
+ * The AVX-512 VBMI+GFNI kernel then stores the planes skewed: planes 0-1 at
+ * step t, 2-3 one step later, 4-5 two and 6-7 three steps later, so a set
+ * takes 2 lines per step.  The skew is applied only when plane_stride is
+ * within 255 bytes of a multiple of 4 KiB, where it pays; elsewhere it cost
+ * 1-3%.  (The same skew through a ring of tiles in the AVX2 and AVX-512BW
+ * kernels gained only ~5% there and cost ~2% elsewhere, so it is not used.)
+ */
+#define NSHUF_PLANES_SHARE_SETS(plane_stride) \
+    ((plane_stride) >= 4096u - 255u && (((plane_stride) + 255u) & 4095u) < 511u)
+
+/*
  * Kernel operations table.
  *
  * `trans_bit` / `untrans_bit` operate on `n` elements (bytes, multiple of 8):
