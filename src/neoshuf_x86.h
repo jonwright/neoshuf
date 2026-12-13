@@ -1014,7 +1014,8 @@ NSHUF_INLINE void nshuf_trans_bit_avx2_gfni_body(uint8_t *NSHUF_RESTRICT out,
     const __m256i bswap64 = _mm256_set_epi64x(0x08090a0b0c0d0e0fLL, 0x0001020304050607LL,
                                               0x08090a0b0c0d0e0fLL, 0x0001020304050607LL);
     const __m256i i8 = _mm256_set1_epi64x((long long)0x8040201008040201ULL);
-    /* Group pairs of plane bytes (from 4 qwords in 2x128-bit lanes) into [p0(2B)..p7(2B)] or similar: */
+    /* Within each 128-bit lane, put byte k of both qwords side by side: after the
+       affine, those are the two bytes of one plane from that lane's 16 input bytes. */
     const __m256i shuf2 = _mm256_set_epi64x(0x0f070e060d050c04LL, 0x0b030a0209010800LL,
                                             0x0f070e060d050c04LL, 0x0b030a0209010800LL);
     size_t i = 0;
@@ -1044,11 +1045,11 @@ NSHUF_INLINE void nshuf_trans_bit_avx2_gfni_body(uint8_t *NSHUF_RESTRICT out,
                 const __m256i z2 = _mm256_unpacklo_epi64(w1, w5), z3 = _mm256_unpackhi_epi64(w1, w5);
                 const __m256i z4 = _mm256_unpacklo_epi64(w2, w6), z5 = _mm256_unpackhi_epi64(w2, w6);
                 const __m256i z6 = _mm256_unpacklo_epi64(w3, w7), z7 = _mm256_unpackhi_epi64(w3, w7);
-                /* z[b] has lo128 = bytes [0,1,4,5, 8,9,12,13, 16,17,20,21, 24,25,28,29],
-                   hi128 = bytes [2,3,6,7, ...]; shuffle_epi8? Wait: cross-4-byte lanes swap? */
-                /* In z[b]: q0=[0,1,4,5,8,9,12,13], q1=[16..29], q2=[2,3,6,7..], q3=[18..31].
-                   Better: store 16B per half using shuf2+unpacklo_epi64? Notice if we want
-                   contiguous 32B stores without fixup, shuf_fix_gfni + perm4x64: */
+                /* z[b] holds plane b's 32 output bytes as byte pairs, in qwords
+                   q0 = bytes 0,1,4,5,8,9,12,13; q1 = 16,17,20,21,...,29;
+                   q2 = 2,3,6,7,...,15; q3 = 18,19,22,23,...,31.  permute4x64(0xd8)
+                   puts q0,q2 in the low lane and q1,q3 in the high one; `fix` then
+                   interleaves the pairs within each lane into bytes 0..15 / 16..31. */
                 const __m256i p0 = _mm256_permute4x64_epi64(z0, 0xd8);
                 const __m256i p1 = _mm256_permute4x64_epi64(z1, 0xd8);
                 const __m256i p2 = _mm256_permute4x64_epi64(z2, 0xd8);

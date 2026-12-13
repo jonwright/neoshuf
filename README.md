@@ -6,7 +6,8 @@ Portable multi-architecture SIMD bitshuffle C library (`neoshuf_encode_block` / 
 
 - **Clean `neoshuf_*` API** in strict C89/C++98-compatible [`include/neoshuf.h`](include/neoshuf.h), plus optional drop-in compatibility macros in [`include/neoshuf_kcb_compat.h`](include/neoshuf_kcb_compat.h).
 - **Zero ELF `ifunc` dependency**: atomic one-time CPUID dispatch table that works identically on Linux (glibc/musl), macOS, Windows PE/COFF, and sanitizers.
-- **Data-independent timing**: no input-dependent branches or zero-skip shortcuts.
+- **Data-independent timing**: no input-dependent branches or zero-skip shortcuts (code paths depend only on sizes and pointer alignment).
+- **Power-of-two block sizes**: on x86 the encoders line-align their 64-byte stores and, when a bit plane is within 255 bytes of a multiple of 4 KiB, store the 8 planes skewed so they do not all land in one L1D set (see [Power-of-two block sizes](#power-of-two-block-sizes)).
 - **Supports arbitrary `elem_size`**, with SIMD fast paths for `elem_size` = 1, 2, 4, and 8 bytes:
   - **x86 / x86-64**:
     - `avx512vbmi_gfni`: 512-byte (8×64 B cache-line-tiled) `vgf2p8affineqb` + single-`vpermb` + in-register 8×8 qword transpose (`nshuf_transpose_8x8_u64_avx512`) for encode and decode, plus 512-bit byte transposes for `elem_size` = 2, 4, and 8.
@@ -35,32 +36,64 @@ make check-multi-tu # 3-TU runtime dispatch build + differential tests
 make check-san      # ASan + UBSan checks
 make check-ppc64le  # Freestanding Clang cross-compile for POWER8 & POWER9 ppc64le
 make check-win64    # Windows x64 single-TU & multi-TU cross-compile via MinGW-w64
-make bench          # Throughput comparison against ../pac-zstd/third_party/kcb if present
+make bench          # Throughput of every tier (64 MiB, 5 reps), plus kcb if KCB_C exists
 ```
+
+`make bench` compares against `kcb` when `KCB_C` (default `../pac-zstd/third_party/kcb/src/bitshuffle.c`) exists, e.g. `make bench KCB_C=../kalcutter_bitshuffle/src/bitshuffle.c`.  `build/bench_neoshuf REPS BYTES` sets the repetitions and buffer size; the tables below are `taskset -c 7 build/bench_neoshuf 7 4194304` (and `67108864`).
 
 ## Benchmarks
 
-Single-core throughput (`GB/s`, encode / decode) across `elem_size` = 1, 2, 4, 8 and block sizes 8K–512K (no data-dependent shortcuts; pseudo-random high-entropy data):
+Single-core throughput (`GB/s`, encode / decode) of `bench/bench_neoshuf.c` across `elem_size` = 1, 2, 4, 8 and blocks of 8K–512K **bytes** (a block of B bytes has bit planes of B / (8 · `elem_size`) bytes); pseudo-random high-entropy data (no data-dependent shortcuts); buffers 64-byte aligned.
 
-### AMD EPYC-Genoa (`x86_64`, `taskset -c 0`, GCC 13 `-O3`)
+### AMD EPYC 9454 (Genoa, `x86_64`, bare metal, `taskset -c 7`, GCC 13.3 `-O3`)
 
-**4.0 MiB buffer (warm L3, ~Eiger2 4M frame; `memcpy`: 48.94 GB/s):**
+**4.0 MiB buffer (warm L3, ~Eiger2 4M frame; `memcpy`: 50.11 GB/s):**
 
 | `elem_size` | impl | 8K | 56K | 64K | 128K | 248K | 256K | 512K |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | `avx512vbmi_gfni` | 46.4 / 44.7 | 45.7 / 46.7 | 33.5 / 44.0 | 32.6 / 43.2 | 43.2 / 45.9 | 34.5 / 43.8 | 33.2 / 44.0 |
-| 1 | `avx2_gfni` | 31.9 / 38.9 | 33.7 / 46.0 | 24.2 / 33.9 | 28.7 / 41.1 | 33.6 / 44.5 | 29.6 / 41.7 | 29.3 / 42.6 |
-| 1 | `kcb` | 25.1 / 33.8 | 25.5 / 41.0 | 11.8 / 33.2 | 12.4 / 33.7 | 25.3 / 40.8 | 13.0 / 33.7 | 12.8 / 34.7 |
-| 2 | `avx512vbmi_gfni` | 29.0 / 28.8 | 23.5 / 23.6 | 20.1 / 23.1 | 19.6 / 23.2 | 23.3 / 23.5 | 18.6 / 22.9 | 18.6 / 21.8 |
-| 2 | `kcb` | 19.2 / 24.4 | 16.6 / 22.3 | 9.8 / 20.6 | 9.5 / 20.9 | 16.3 / 22.7 | 9.8 / 21.1 | 9.8 / 20.9 |
-| 4 | `avx512vbmi_gfni` | 30.1 / 31.7 | 24.8 / 24.5 | 24.1 / 24.1 | 20.5 / 23.6 | 23.7 / 24.4 | 20.0 / 23.9 | 19.3 / 23.1 |
-| 4 | `kcb` | 17.9 / 29.0 | 16.7 / 21.7 | 16.4 / 21.7 | 9.8 / 20.7 | 16.5 / 22.6 | 9.4 / 20.8 | 9.7 / 20.8 |
-| 8 | `avx512vbmi_gfni` | 28.4 / 30.2 | 25.2 / 24.6 | 20.7 / 24.3 | 20.4 / 23.5 | 23.8 / 23.9 | 17.6 / 23.3 | 16.7 / 22.7 |
-| 8 | `kcb` | 14.8 / 21.1 | 14.8 / 19.4 | 10.9 / 18.9 | 10.8 / 19.9 | 14.7 / 20.7 | 7.4 / 17.9 | 6.9 / 16.8 |
+| 1 | `avx512vbmi_gfni` | 46.2 / 45.2 | 46.7 / 46.7 | 43.8 / 43.4 | 44.0 / 42.7 | 46.2 / 45.7 | 44.1 / 43.6 | 45.1 / 43.5 |
+| 1 | `avx2_gfni` | 32.9 / 40.4 | 34.7 / 46.5 | 30.6 / 42.9 | 30.3 / 42.1 | 35.2 / 45.0 | 30.4 / 42.1 | 30.3 / 42.5 |
+| 1 | `kcb` | 27.3 / 38.8 | 27.6 / 42.9 | 12.9 / 38.9 | 12.8 / 37.4 | 27.7 / 38.8 | 13.2 / 36.5 | 13.0 / 37.4 |
+| 2 | `avx512vbmi_gfni` | 29.6 / 29.0 | 23.7 / 23.7 | 23.1 / 23.1 | 22.8 / 23.1 | 23.6 / 23.6 | 22.9 / 23.0 | 22.5 / 22.5 |
+| 2 | `kcb` | 19.7 / 24.9 | 17.1 / 23.1 | 10.4 / 22.3 | 10.2 / 22.4 | 17.1 / 23.5 | 10.1 / 22.6 | 10.1 / 22.1 |
+| 4 | `avx512vbmi_gfni` | 30.2 / 32.2 | 23.2 / 24.5 | 23.9 / 23.7 | 23.4 / 23.5 | 24.3 / 24.2 | 23.4 / 23.9 | 23.0 / 23.0 |
+| 4 | `kcb` | 18.4 / 30.1 | 17.3 / 21.9 | 17.2 / 22.0 | 10.2 / 20.8 | 16.7 / 21.7 | 10.0 / 20.7 | 9.9 / 20.3 |
+| 8 | `avx512vbmi_gfni` | 27.7 / 30.7 | 24.0 / 23.6 | 19.4 / 23.2 | 19.8 / 22.5 | 23.3 / 22.6 | 19.4 / 22.3 | 19.0 / 21.8 |
+| 8 | `kcb` | 15.5 / 24.0 | 15.6 / 21.2 | 10.7 / 20.1 | 10.6 / 19.8 | 15.2 / 20.7 | 7.6 / 20.1 | 7.4 / 19.7 |
 
-*(64 MiB DRAM-streaming results on the same VM saturate memory bandwidth at ~15.5 GB/s `memcpy`: `avx512vbmi_gfni` runs 12.0–13.6 / 11.2–14.3 GB/s for `elem_size = 1` vs `kcb` 6.6–10.1 / 7.3–14.0 GB/s, eliminating `kcb`'s 4 KiB L1D cliff at 64K/128K/256K.)*
+*(64 MiB, DRAM-bound (`memcpy`: 19.96 GB/s): `avx512vbmi_gfni` runs 12.4–17.3 / 11.9–12.7 GB/s for `elem_size = 1` vs `kcb` 7.8–11.3 / 8.7–12.8.)*
+
+### Power-of-two block sizes
+
+When a bit plane is a multiple of 4 KiB (power-of-two blocks from 32 KiB · `elem_size` up), the 8 output lines of each encode step fall in one L1D set; on an 8-way L1D that evicts the whole set, including input lines already prefetched (measured: +21% L1 load misses, +36% L2 fills), and encoding ran 10–30% slower than at neighbouring sizes (the dips at 64K/128K/256K/512K in older versions of the table above, and in `kcb`'s rows).  The x86 encoders now:
+
+- store the planes skewed when the plane size is within 255 bytes of a multiple of 4 KiB: planes 0–1 at once, 2–3, 4–5 and 6–7 one, two and three steps later, so a set takes 2 lines per step.  `avx512vbmi_gfni` holds the delayed lines in registers, `avx512bw` and `avx2` in a 4-line ring of tiles; in `avx2_gfni` the skew gained nothing and is not used;
+- line-align their 64-byte stores.  glibc `malloc` returns large buffers 16 bytes past a cache line, so every store straddled two lines, which cost ~10% everywhere and doubled the lines per set at 4 KiB strides.  The benchmark above uses 64-byte-aligned buffers and does not show this; on `malloc`'d buffers (one Frelon 2048×2048 frame) `avx512vbmi_gfni` encodes `uint16` blocks of 131072 elements at 18.2 GB/s instead of 14.2, and of 126976 elements at 19.4 instead of 18.5.
+
+Encode GB/s, 4 MiB buffer as above, before → after these changes (56K and 248K are the neighbouring non-power-of-two sizes):
+
+| `elem_size` | impl | 56K | 64K | 248K | 256K |
+|---:|---|---:|---:|---:|---:|
+| 1 | `avx512vbmi_gfni` | 46.7 | 34.2 → 43.8 | 46.2 | 30.4 → 44.1 |
+| 1 | `avx512bw` | 13.0 | 11.8 → 12.8 | 12.9 | 11.8 → 12.9 |
+| 1 | `avx2_gfni` | 34.7 | 30.4 → 30.6 | 35.2 | 29.6 → 30.4 |
+| 1 | `avx2` | 11.2 | 9.3 → 9.9 | 11.2 | 9.3 → 10.0 |
+| 2 | `avx512vbmi_gfni` | 23.7 | 21.2 → 23.1 | 23.6 | 20.5 → 22.9 |
+| 2 | `avx512bw` | 10.2 | 9.5 → 10.2 | 10.1 | 9.5 → 10.0 |
+| 2 | `avx2_gfni` | 19.5 | 18.7 → 18.3 | 19.4 | 18.7 → 18.3 |
+| 2 | `avx2` | 8.9 | 7.7 → 8.1 | 9.0 | 7.7 → 8.2 |
+| 4 | `avx512vbmi_gfni` | 23.2 | 23.9 ¹ | 24.3 | 20.6 → 23.4 |
+| 4 | `avx512bw` | 10.3 | 10.3 ¹ | 10.2 | 9.5 → 10.1 |
+| 4 | `avx2_gfni` | 19.8 | 19.6 ¹ | 19.6 | 18.6 → 18.8 |
+| 4 | `avx2` | 9.0 | 9.0 ¹ | 8.9 | 7.7 → 8.1 |
+
+¹ For `elem_size` = 4 a 64K block has 2 KiB planes, which were never affected.
+
+Still slower at power-of-two blocks: `elem_size` = 8, where the byte transpose stores 8 byte planes one block apart (the same burst; not yet handled: `avx512vbmi_gfni` 24.0 at 56K vs 19.4 at 64K); `avx2_gfni` and `avx2` (5–13%); `sse2`, whose 4 KiB tile only covers exact multiples (~25%).
 
 ### Apple M2 (`arm64`, Apple Clang 21.0.0 `-O3`)
+
+Measured before the power-of-two changes above (the NEON kernels are unchanged).
 
 **4.0 MiB warm buffer (`memcpy`: 63.55 GB/s) and 64.0 MiB (`memcpy`: 40.85 GB/s):**
 
