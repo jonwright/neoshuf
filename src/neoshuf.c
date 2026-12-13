@@ -208,7 +208,7 @@ NSHUF_INLINE int nshuf_encode_impl(const struct neoshuf_ops *ops,
         return 0;
     }
 
-    if (ops->prefer_strip_mine && size >= 512) {
+    if ((ops->prefer_strip_mine & NSHUF_STRIP_ENC) && size >= 512) {
         size_t max_elems = (NSHUF_STRIP_BYTES / elem_size) & ~(size_t)511u;
         if (max_elems < 512)
             max_elems = 512;
@@ -230,6 +230,30 @@ NSHUF_INLINE int nshuf_encode_impl(const struct neoshuf_ops *ops,
     for (size_t b = 0; b < elem_size; b++)
         ops->trans_bit(out + b * size, scr + b * size, size, p_full);
     return 0;
+}
+
+NSHUF_NOINLINE
+static void nshuf_decode_strip_mine(const struct neoshuf_ops *ops,
+                                    nshuf_byte_fn byte_fn,
+                                    nshuf_kernel_zz_fn byte_fn_zz,
+                                    uint8_t *NSHUF_RESTRICT out,
+                                    const uint8_t *NSHUF_RESTRICT in,
+                                    size_t size, size_t elem_size,
+                                    int zz, uint64_t center) {
+    const size_t p_full = size / 8;
+    size_t max_elems = (NSHUF_STRIP_BYTES / elem_size) & ~(size_t)511u;
+    if (max_elems < 512)
+        max_elems = 512;
+    NSHUF_ALIGN64 uint8_t tmp[NSHUF_STRIP_BYTES];
+    for (size_t off = 0; off < size; ) {
+        size_t chunk = size - off;
+        if (chunk > max_elems)
+            chunk = max_elems;
+        for (size_t b = 0; b < elem_size; b++)
+            ops->untrans_bit(tmp + b * chunk, in + b * size + off / 8, chunk, p_full);
+        NSHUF_ZZ_CALL(byte_fn, out + off * elem_size, tmp, chunk, chunk, zz, center);
+        off += chunk;
+    }
 }
 
 NSHUF_INLINE int nshuf_decode_impl(const struct neoshuf_ops *ops,
@@ -266,20 +290,9 @@ NSHUF_INLINE int nshuf_decode_impl(const struct neoshuf_ops *ops,
         return 0;
     }
 
-    if (ops->prefer_strip_mine && size >= 512) {
-        size_t max_elems = (NSHUF_STRIP_BYTES / elem_size) & ~(size_t)511u;
-        if (max_elems < 512)
-            max_elems = 512;
-        NSHUF_ALIGN64 uint8_t tmp[NSHUF_STRIP_BYTES];
-        for (size_t off = 0; off < size; ) {
-            size_t chunk = size - off;
-            if (chunk > max_elems)
-                chunk = max_elems;
-            for (size_t b = 0; b < elem_size; b++)
-                ops->untrans_bit(tmp + b * chunk, in + b * size + off / 8, chunk, p_full);
-            NSHUF_ZZ_CALL(byte_fn, out + off * elem_size, tmp, chunk, chunk, zz, center);
-            off += chunk;
-        }
+    if ((ops->prefer_strip_mine & NSHUF_STRIP_DEC) && size >= 512 &&
+        (size * elem_size > NSHUF_STRIP_BYTES || ((uintptr_t)scratch_ & 63u) != 0)) {
+        nshuf_decode_strip_mine(ops, byte_fn, byte_fn_zz, out, in, size, elem_size, zz, center);
         return 0;
     }
 

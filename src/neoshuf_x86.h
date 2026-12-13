@@ -254,23 +254,45 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
 }
 
 NSHUF_TARGET("sse2")
+NSHUF_INLINE void nshuf_store_line_sse2(uint8_t *dst, const void *src) {
+    const __m128i *s = (const __m128i *)src;
+    _mm_storeu_si128((__m128i *)dst,        _mm_load_si128(s));
+    _mm_storeu_si128((__m128i *)(dst + 16), _mm_load_si128(s + 1));
+    _mm_storeu_si128((__m128i *)(dst + 32), _mm_load_si128(s + 2));
+    _mm_storeu_si128((__m128i *)(dst + 48), _mm_load_si128(s + 3));
+}
+
+NSHUF_TARGET("sse2")
+NSHUF_NOINLINE static void nshuf_trans_bit_sse2_skewed(uint8_t *NSHUF_RESTRICT out,
+                                                       const uint8_t *NSHUF_RESTRICT in,
+                                                       size_t n, size_t plane_stride,
+                                                       int zz, uint64_t center) {
+    const size_t h = (size_t)(0u - (uintptr_t)out) & 63u;
+    if (h != 0 && (h & 7u) == 0 && n >= (h + 256u) * 8u) {
+        nshuf_trans_bit_sse2_block(out, in, h * 8u, plane_stride, zz, center);
+        out += h;
+        in += h * 8u;
+        n -= h * 8u;
+    }
+    NSHUF_ALIGN64 uint8_t ring[4][8][64];
+    const size_t p = n / 8;
+    const size_t lines = p / 64;
+    for (size_t t = 0; t < lines + 3; t++) {
+        if (t < lines)
+            nshuf_trans_bit_sse2_block(&ring[t & 3][0][0], in + t * 512, 512, 64, zz, center);
+        NSHUF_SKEW_FLUSH(t, lines, nshuf_store_line_sse2(out + b * plane_stride + l * 64, ring[l & 3][b]));
+    }
+    const size_t done = lines * 64;
+    if (done < p)
+        nshuf_trans_bit_sse2_block(out + done, in + done * 8, n - done * 8, plane_stride, zz, center);
+}
+NSHUF_TARGET("sse2")
 NSHUF_INLINE void nshuf_trans_bit_sse2_impl(uint8_t *NSHUF_RESTRICT out,
                                             const uint8_t *NSHUF_RESTRICT in,
                                             size_t n, size_t plane_stride,
                                             int zz, uint64_t center) {
-    /* Tile 16 bytes/plane (128B input) on 4K-strided blocks to avoid L1D aliasing. */
-    if (n >= 128 && (plane_stride & 4095u) == 0) {
-        NSHUF_ALIGN64 uint8_t tile[8][16];
-        size_t i = 0;
-        for (; i + 128 <= n; i += 128) {
-            nshuf_trans_bit_sse2_block(&tile[0][0], in + i, 128, 16, zz, center);
-            NSHUF_UNROLL(8)
-            for (size_t b = 0; b < 8; b++)
-                _mm_storeu_si128((__m128i *)(out + b * plane_stride + i / 8),
-                                 _mm_load_si128((const __m128i *)tile[b]));
-        }
-        if (i < n)
-            nshuf_trans_bit_sse2_block(out + i / 8, in + i, n - i, plane_stride, zz, center);
+    if (NSHUF_UNLIKELY(n >= 2048 && NSHUF_PLANES_SHARE_SETS(plane_stride))) {
+        nshuf_trans_bit_sse2_skewed(out, in, n, plane_stride, zz, center);
         return;
     }
     nshuf_trans_bit_sse2_block(out, in, n, plane_stride, zz, center);
@@ -888,46 +910,81 @@ NSHUF_INLINE void nshuf_untrans_byte_4_avx2_impl(uint8_t *NSHUF_RESTRICT out,
 }
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx2") static, nshuf_untrans_byte_4_avx2)
 
-/* 32 elements (256B) per iteration in AVX2. */
+/* 32 elements (256B) transposed into p[0..7], p[b] = 32 bytes of plane b. */
+NSHUF_TARGET("avx2")
+NSHUF_INLINE void nshuf_trans_byte_8_32_avx2(__m256i p[8], const uint8_t *in,
+                                             int zz, uint64_t center) {
+    const __m256i shuf8 = _mm256_set_epi64x(0x0f070e060d050c04LL, 0x0b030a0209010800LL,
+                                            0x0f070e060d050c04LL, 0x0b030a0209010800LL);
+    const __m256i shuf_fix = _mm256_set_epi64x(0x0f0e07060d0c0504LL, 0x0b0a030209080100LL,
+                                               0x0f0e07060d0c0504LL, 0x0b0a030209080100LL);
+    const __m256i s0 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 0)), center), shuf8);
+    const __m256i s1 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 1)), center), shuf8);
+    const __m256i s2 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 2)), center), shuf8);
+    const __m256i s3 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 3)), center), shuf8);
+    const __m256i s4 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 4)), center), shuf8);
+    const __m256i s5 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 5)), center), shuf8);
+    const __m256i s6 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 6)), center), shuf8);
+    const __m256i s7 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + 32 * 7)), center), shuf8);
+    const __m256i u0 = _mm256_unpacklo_epi16(s0, s1), u1 = _mm256_unpackhi_epi16(s0, s1);
+    const __m256i u2 = _mm256_unpacklo_epi16(s2, s3), u3 = _mm256_unpackhi_epi16(s2, s3);
+    const __m256i u4 = _mm256_unpacklo_epi16(s4, s5), u5 = _mm256_unpackhi_epi16(s4, s5);
+    const __m256i u6 = _mm256_unpacklo_epi16(s6, s7), u7 = _mm256_unpackhi_epi16(s6, s7);
+    const __m256i w0 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u0, u2), 0xd8), shuf_fix);
+    const __m256i w1 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u0, u2), 0xd8), shuf_fix);
+    const __m256i w2 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u1, u3), 0xd8), shuf_fix);
+    const __m256i w3 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u1, u3), 0xd8), shuf_fix);
+    const __m256i w4 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u4, u6), 0xd8), shuf_fix);
+    const __m256i w5 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u4, u6), 0xd8), shuf_fix);
+    const __m256i w6 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u5, u7), 0xd8), shuf_fix);
+    const __m256i w7 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u5, u7), 0xd8), shuf_fix);
+    p[0] = _mm256_permute2x128_si256(w0, w4, 0x20);
+    p[1] = _mm256_permute2x128_si256(w0, w4, 0x31);
+    p[2] = _mm256_permute2x128_si256(w1, w5, 0x20);
+    p[3] = _mm256_permute2x128_si256(w1, w5, 0x31);
+    p[4] = _mm256_permute2x128_si256(w2, w6, 0x20);
+    p[5] = _mm256_permute2x128_si256(w2, w6, 0x31);
+    p[6] = _mm256_permute2x128_si256(w3, w7, 0x20);
+    p[7] = _mm256_permute2x128_si256(w3, w7, 0x31);
+}
+
+/* 64 elements (512B) into tile[b] = 64 bytes of plane b. */
+NSHUF_TARGET("avx2")
+NSHUF_INLINE void nshuf_trans_byte_8_tile_avx2(uint8_t tile[8][64], const uint8_t *in,
+                                               int zz, uint64_t center) {
+    NSHUF_UNROLL(2)
+    for (size_t half = 0; half < 2; half++) {
+        __m256i p[8];
+        nshuf_trans_byte_8_32_avx2(p, in + half * 256, zz, center);
+        NSHUF_UNROLL(8)
+        for (size_t b = 0; b < 8; b++)
+            _mm256_store_si256((__m256i *)(tile[b] + half * 32), p[b]);
+    }
+}
+
+/* 32 elements (256B) per iteration in AVX2; skewed 4-line ring near 4 KiB plane_stride. */
 NSHUF_TARGET("avx2")
 NSHUF_INLINE void nshuf_trans_byte_8_avx2_body(uint8_t *NSHUF_RESTRICT out,
                                                const uint8_t *NSHUF_RESTRICT in,
                                                size_t n, size_t plane_stride,
                                                int zz, uint64_t center) {
-    const __m256i shuf8 = _mm256_set_epi64x(0x0f070e060d050c04LL, 0x0b030a0209010800LL,
-                                            0x0f070e060d050c04LL, 0x0b030a0209010800LL);
-    const __m256i shuf_fix = _mm256_set_epi64x(0x0f0e07060d0c0504LL, 0x0b0a030209080100LL,
-                                               0x0f0e07060d0c0504LL, 0x0b0a030209080100LL);
     size_t i = 0;
+    if (n >= 256 && NSHUF_PLANES_SHARE_SETS(plane_stride)) {
+        NSHUF_ALIGN64 uint8_t ring[4][8][64];
+        const size_t lines = n / 64;
+        for (size_t t = 0; t < lines + 3; t++) {
+            if (t < lines)
+                nshuf_trans_byte_8_tile_avx2(ring[t & 3], in + t * 512, zz, center);
+            NSHUF_SKEW_FLUSH(t, lines, nshuf_store_line_avx2(out + b * plane_stride + l * 64, ring[l & 3][b]));
+        }
+        i = lines * 64;
+    }
     for (; i + 32 <= n; i += 32) {
-        const __m256i s0 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 0)), center), shuf8);
-        const __m256i s1 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 1)), center), shuf8);
-        const __m256i s2 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 2)), center), shuf8);
-        const __m256i s3 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 3)), center), shuf8);
-        const __m256i s4 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 4)), center), shuf8);
-        const __m256i s5 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 5)), center), shuf8);
-        const __m256i s6 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 6)), center), shuf8);
-        const __m256i s7 = _mm256_shuffle_epi8(nshuf_zz_enc_avx2(zz, 8, _mm256_loadu_si256((const __m256i *)(in + i * 8 + 32 * 7)), center), shuf8);
-        const __m256i u0 = _mm256_unpacklo_epi16(s0, s1), u1 = _mm256_unpackhi_epi16(s0, s1);
-        const __m256i u2 = _mm256_unpacklo_epi16(s2, s3), u3 = _mm256_unpackhi_epi16(s2, s3);
-        const __m256i u4 = _mm256_unpacklo_epi16(s4, s5), u5 = _mm256_unpackhi_epi16(s4, s5);
-        const __m256i u6 = _mm256_unpacklo_epi16(s6, s7), u7 = _mm256_unpackhi_epi16(s6, s7);
-        const __m256i w0 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u0, u2), 0xd8), shuf_fix);
-        const __m256i w1 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u0, u2), 0xd8), shuf_fix);
-        const __m256i w2 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u1, u3), 0xd8), shuf_fix);
-        const __m256i w3 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u1, u3), 0xd8), shuf_fix);
-        const __m256i w4 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u4, u6), 0xd8), shuf_fix);
-        const __m256i w5 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u4, u6), 0xd8), shuf_fix);
-        const __m256i w6 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpacklo_epi32(u5, u7), 0xd8), shuf_fix);
-        const __m256i w7 = _mm256_shuffle_epi8(_mm256_permute4x64_epi64(_mm256_unpackhi_epi32(u5, u7), 0xd8), shuf_fix);
-        _mm256_storeu_si256((__m256i *)(out + 0 * plane_stride + i), _mm256_permute2x128_si256(w0, w4, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + 1 * plane_stride + i), _mm256_permute2x128_si256(w0, w4, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + 2 * plane_stride + i), _mm256_permute2x128_si256(w1, w5, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + 3 * plane_stride + i), _mm256_permute2x128_si256(w1, w5, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + 4 * plane_stride + i), _mm256_permute2x128_si256(w2, w6, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + 5 * plane_stride + i), _mm256_permute2x128_si256(w2, w6, 0x31));
-        _mm256_storeu_si256((__m256i *)(out + 6 * plane_stride + i), _mm256_permute2x128_si256(w3, w7, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + 7 * plane_stride + i), _mm256_permute2x128_si256(w3, w7, 0x31));
+        __m256i p[8];
+        nshuf_trans_byte_8_32_avx2(p, in + i * 8, zz, center);
+        NSHUF_UNROLL(8)
+        for (size_t b = 0; b < 8; b++)
+            _mm256_storeu_si256((__m256i *)(out + b * plane_stride + i), p[b]);
     }
     if (i < n)
         NSHUF_CALL_SSE2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride, zz, center);
@@ -1664,7 +1721,7 @@ NSHUF_INLINE void nshuf_trans_bit_line_avx512vbmi_gfni(__m512i z[8], const uint8
  * Encode bit transpose.  Near a 4 KiB plane_stride (see
  * NSHUF_PLANES_SHARE_SETS) the planes are stored skewed from a register delay
  * line: planes 2-3 one step late, 4-5 two and 6-7 three (12 zmm, no extra
- * memory traffic).
+ * memory traffic; 64-bit only so 32-bit's 8 architectural zmm do not spill).
  */
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_body(uint8_t *NSHUF_RESTRICT out,
@@ -1676,9 +1733,10 @@ NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_body(uint8_t *NSHUF_RESTRICT o
                                               0x08090a0b0c0d0e0fLL, 0x0001020304050607LL);
     const __m512i i8 = _mm512_set1_epi64((long long)0x8040201008040201ULL);
     const __m512i c_all = NSHUF_AVX512_CALL_ALL;
-    const size_t lines = p / 64;
     size_t i = 0;
 
+#if defined(__x86_64__) || defined(_M_X64)
+    const size_t lines = p / 64;
 #define NSHUF_ST(b, line, v) \
     _mm512_storeu_si512((void *)(out + (b) * plane_stride + (line) * 64), (v))
     if (lines >= 4 && NSHUF_PLANES_SHARE_SETS(plane_stride)) {
@@ -1727,6 +1785,7 @@ NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_body(uint8_t *NSHUF_RESTRICT o
         i = lines * 64;
     }
 #undef NSHUF_ST
+#endif
     for (; i + 64 <= p; i += 64) {
         __m512i z[8];
         nshuf_trans_bit_line_avx512vbmi_gfni(z, in + i * 8, zz, center);
@@ -1956,18 +2015,73 @@ NSHUF_INLINE void nshuf_untrans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT o
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_byte_4_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
+NSHUF_INLINE void nshuf_trans_byte_8_line_avx512vbmi(__m512i z[8], const uint8_t *in,
+                                                     int zz, uint64_t center) {
+    const __m512i c_all = NSHUF_AVX512_CALL_ALL;
+    NSHUF_UNROLL(8)
+    for (size_t k = 0; k < 8; k++)
+        z[k] = _mm512_permutexvar_epi8(c_all, nshuf_zz_enc_avx512(zz, 8, _mm512_loadu_si512((const void *)(in + k * 64)), center));
+    nshuf_transpose_8x8_u64_avx512(z);
+}
+
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
 NSHUF_INLINE void nshuf_trans_byte_8_avx512vbmi_body(uint8_t *NSHUF_RESTRICT out,
                                                      const uint8_t *NSHUF_RESTRICT in,
                                                      size_t n, size_t plane_stride,
                                                      int zz, uint64_t center) {
-    const __m512i c_all = NSHUF_AVX512_CALL_ALL;
     size_t i = 0;
+
+#if defined(__x86_64__) || defined(_M_X64)
+    const size_t lines = n / 64;
+#define NSHUF_ST(b, line, v) \
+    _mm512_storeu_si512((void *)(out + (b) * plane_stride + (line) * 64), (v))
+    if (lines >= 4 && NSHUF_PLANES_SHARE_SETS(plane_stride)) {
+        __m512i z[8], d1_2, d1_3, d2a_4, d2a_5, d2b_4, d2b_5;
+        __m512i d3a_6, d3a_7, d3b_6, d3b_7, d3c_6, d3c_7;
+        size_t t;
+
+        nshuf_trans_byte_8_line_avx512vbmi(z, in, zz, center);
+        NSHUF_ST(0, 0, z[0]); NSHUF_ST(1, 0, z[1]);
+        d1_2 = z[2]; d1_3 = z[3]; d2a_4 = z[4]; d2a_5 = z[5]; d3a_6 = z[6]; d3a_7 = z[7];
+
+        nshuf_trans_byte_8_line_avx512vbmi(z, in + 512, zz, center);
+        NSHUF_ST(0, 1, z[0]); NSHUF_ST(1, 1, z[1]);
+        NSHUF_ST(2, 0, d1_2); NSHUF_ST(3, 0, d1_3);
+        d1_2 = z[2]; d1_3 = z[3];
+        d2b_4 = d2a_4; d2b_5 = d2a_5; d2a_4 = z[4]; d2a_5 = z[5];
+        d3b_6 = d3a_6; d3b_7 = d3a_7; d3a_6 = z[6]; d3a_7 = z[7];
+
+        nshuf_trans_byte_8_line_avx512vbmi(z, in + 1024, zz, center);
+        NSHUF_ST(0, 2, z[0]); NSHUF_ST(1, 2, z[1]);
+        NSHUF_ST(2, 1, d1_2); NSHUF_ST(3, 1, d1_3);
+        NSHUF_ST(4, 0, d2b_4); NSHUF_ST(5, 0, d2b_5);
+        d1_2 = z[2]; d1_3 = z[3];
+        d2b_4 = d2a_4; d2b_5 = d2a_5; d2a_4 = z[4]; d2a_5 = z[5];
+        d3c_6 = d3b_6; d3c_7 = d3b_7; d3b_6 = d3a_6; d3b_7 = d3a_7; d3a_6 = z[6]; d3a_7 = z[7];
+
+        for (t = 3; t < lines; t++) {
+            nshuf_trans_byte_8_line_avx512vbmi(z, in + t * 512, zz, center);
+            NSHUF_ST(0, t, z[0]); NSHUF_ST(1, t, z[1]);
+            NSHUF_ST(2, t - 1, d1_2); NSHUF_ST(3, t - 1, d1_3);
+            NSHUF_ST(4, t - 2, d2b_4); NSHUF_ST(5, t - 2, d2b_5);
+            NSHUF_ST(6, t - 3, d3c_6); NSHUF_ST(7, t - 3, d3c_7);
+            d1_2 = z[2]; d1_3 = z[3];
+            d2b_4 = d2a_4; d2b_5 = d2a_5; d2a_4 = z[4]; d2a_5 = z[5];
+            d3c_6 = d3b_6; d3c_7 = d3b_7; d3b_6 = d3a_6; d3b_7 = d3a_7; d3a_6 = z[6]; d3a_7 = z[7];
+        }
+        NSHUF_ST(2, t - 1, d1_2); NSHUF_ST(3, t - 1, d1_3);
+        NSHUF_ST(4, t - 2, d2b_4); NSHUF_ST(5, t - 2, d2b_5);
+        NSHUF_ST(6, t - 3, d3c_6); NSHUF_ST(7, t - 3, d3c_7);
+        NSHUF_ST(4, t - 1, d2a_4); NSHUF_ST(5, t - 1, d2a_5);
+        NSHUF_ST(6, t - 2, d3b_6); NSHUF_ST(7, t - 2, d3b_7);
+        NSHUF_ST(6, t - 1, d3a_6); NSHUF_ST(7, t - 1, d3a_7);
+        i = lines * 64;
+    }
+#undef NSHUF_ST
+#endif
     for (; i + 64 <= n; i += 64) {
         __m512i z[8];
-        NSHUF_UNROLL(8)
-        for (size_t k = 0; k < 8; k++)
-            z[k] = _mm512_permutexvar_epi8(c_all, nshuf_zz_enc_avx512(zz, 8, _mm512_loadu_si512((const void *)(in + i * 8 + k * 64)), center));
-        nshuf_transpose_8x8_u64_avx512(z);
+        nshuf_trans_byte_8_line_avx512vbmi(z, in + i * 8, zz, center);
         NSHUF_UNROLL(8)
         for (size_t b = 0; b < 8; b++)
             _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
@@ -2008,7 +2122,7 @@ NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshu
 
 NSHUF_OPS_DECL neoshuf_ops_avx512vbmi_gfni = {
     "avx512vbmi_gfni",
-    0,
+    NSHUF_STRIP_DEC,
     nshuf_trans_bit_avx512vbmi_gfni,
     nshuf_untrans_bit_avx512vbmi_gfni,
     nshuf_trans_byte_2_avx512vbmi,
