@@ -20,11 +20,13 @@
 #include <immintrin.h>
 
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(NEOSHUF_MULTI_TU)
-#define NSHUF_TARGET(x)
-#else
+/* Per-function targets in multi-TU builds too: each TU is compiled only for
+ * its lowest tier (-mavx2, or AVX-512F/BW/VL), and GFNI / VBMI are enabled
+ * only on the functions of the tier that needs them.  A TU-wide -mgfni would
+ * let the compiler use GFNI in the plain AVX2 kernels (recent clang lowers
+ * vXi8 shifts to gf2p8affineqb), which then fault on AVX2 CPUs without GFNI;
+ * likewise -mavx512vbmi in the AVX-512BW kernels. */
 #define NSHUF_TARGET(x) __attribute__((target(x)))
-#endif
 #if (defined(__clang__) && __clang_major__ >= 8) || \
     (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 8)
 #define NEOSHUF_HAVE_AVX512VBMI_GFNI 1
