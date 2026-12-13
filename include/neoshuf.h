@@ -8,7 +8,12 @@
 #define NEOSHUF_H
 
 #include <stddef.h>
+#if defined(_MSC_VER) && _MSC_VER < 1600
+typedef unsigned __int64 neoshuf_uint64_t;
+#else
 #include <stdint.h>
+typedef uint64_t neoshuf_uint64_t;
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,14 +57,14 @@ int neoshuf_decode_block(char *out, const char *in, char *scratch,
  * modified.
  */
 int neoshuf_encode_block_zz(char *out, const char *in, char *scratch,
-                            size_t size, size_t elem_size, uint64_t center);
+                            size_t size, size_t elem_size, neoshuf_uint64_t center);
 
 /*
  * Inverse of neoshuf_encode_block_zz(): unbitshuffle, then
  * x = ((z >> 1) ^ (0 - (z & 1))) + center.
  */
 int neoshuf_decode_block_zz(char *out, const char *in, char *scratch,
-                            size_t size, size_t elem_size, uint64_t center);
+                            size_t size, size_t elem_size, neoshuf_uint64_t center);
 
 /*
  * Return the active runtime backend name (e.g. "avx512vbmi_gfni", "avx2_gfni",

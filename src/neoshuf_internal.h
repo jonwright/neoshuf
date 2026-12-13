@@ -174,14 +174,17 @@ typedef void (*nshuf_kernel_zz_fn)(uint8_t *NSHUF_RESTRICT out,
  */
 #define NSHUF_PEEL_TO_LINE(body, out, in, n, P, zz, c, n_per_h, in_per_h)      \
     do {                                                                       \
-        const size_t h_ = (size_t)(0u - (uintptr_t)(out)) & 63u;               \
-        if (h_ != 0 && (h_ & 7u) == 0 && (n) >= (h_ + 256u) * (n_per_h)) {     \
-            body((out), (in), h_ * (n_per_h), (P), (zz), (c));                 \
-            body((out) + h_, (in) + h_ * (in_per_h), (n) - h_ * (n_per_h),     \
-                 (P), (zz), (c));                                              \
-        } else {                                                               \
-            body((out), (in), (n), (P), (zz), (c));                            \
+        uint8_t *o_ = (out);                                                   \
+        const uint8_t *i_ = (in);                                              \
+        size_t n_ = (n);                                                       \
+        const size_t h_ = (size_t)(0u - (uintptr_t)o_) & 63u;                  \
+        if (h_ != 0 && (h_ & 7u) == 0 && n_ >= (h_ + 256u) * (n_per_h)) {      \
+            body(o_, i_, h_ * (n_per_h), (P), (zz), (c));                      \
+            o_ += h_;                                                          \
+            i_ += h_ * (in_per_h);                                             \
+            n_ -= h_ * (n_per_h);                                              \
         }                                                                      \
+        body(o_, i_, n_, (P), (zz), (c));                                      \
     } while (0)
 
 /*

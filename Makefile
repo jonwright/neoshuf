@@ -12,7 +12,7 @@ INCS = -Iinclude -Isrc
 # Multi-TU: each TU only for its lowest tier; GFNI and VBMI come from
 # per-function target attributes (see NSHUF_TARGET in src/neoshuf_x86.h).
 AVX2_FLAGS = -mavx2
-AVX512_FLAGS = -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl
+AVX512_FLAGS = -mavx512f -mavx512bw -mavx512vl
 
 ifeq ($(HAS_KCB),1)
 REF_OBJ = $(BUILD)/kcb_ref.o
