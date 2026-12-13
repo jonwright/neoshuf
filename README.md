@@ -36,14 +36,14 @@ make check-multi-tu # 3-TU runtime dispatch build + differential tests
 make check-san      # ASan + UBSan checks
 make check-ppc64le  # Freestanding Clang cross-compile for POWER8 & POWER9 ppc64le
 make check-win64    # Windows x64 single-TU & multi-TU cross-compile via MinGW-w64
-make bench          # Throughput of every tier (64 MiB, 5 reps), plus kcb if KCB_C exists
+make bench          # Throughput of every tier (64 MiB, 5 reps), plus kcb if found
 ```
 
-`make bench` compares against `kcb` when `KCB_C` (default `../pac-zstd/third_party/kcb/src/bitshuffle.c`) exists, e.g. `make bench KCB_C=../kalcutter_bitshuffle/src/bitshuffle.c`.  `build/bench_neoshuf REPS BYTES` sets the repetitions and buffer size; the tables below are `taskset -c 7 build/bench_neoshuf 7 4194304` (and `67108864`).
+`build/bench_neoshuf [REPS [BYTES [OFFSET]]]` (defaults 5, 64 MiB, 0; `make bench BENCH_ARGS="7 4194304 16"`) starts every buffer `OFFSET` bytes past a 64-byte boundary: 0 is the best case, 16 is where glibc `malloc` puts large blocks.  The tables below are `taskset -c 7 build/bench_neoshuf 7 4194304` (and `67108864`, and `4194304 16`).  The `kcb` row (and an extra oracle in `make check`) uses `KCB_C`, by default the first of `../pac-zstd/third_party/kcb/src/bitshuffle.c` and `../kalcutter_bitshuffle/src/bitshuffle.c` that exists.
 
 ## Benchmarks
 
-Single-core throughput (`GB/s`, encode / decode) of `bench/bench_neoshuf.c` across `elem_size` = 1, 2, 4, 8 and blocks of 8K–512K **bytes** (a block of B bytes has bit planes of B / (8 · `elem_size`) bytes); pseudo-random high-entropy data (no data-dependent shortcuts); buffers 64-byte aligned.
+Single-core throughput (`GB/s`, encode / decode) of `bench/bench_neoshuf.c` across `elem_size` = 1, 2, 4, 8 and blocks of 8K–512K **bytes** (a block of B bytes has bit planes of B / (8 · `elem_size`) bytes); pseudo-random high-entropy data (no data-dependent shortcuts); buffers 64-byte aligned unless stated.
 
 ### AMD EPYC 9454 (Genoa, `x86_64`, bare metal, `taskset -c 7`, GCC 13.3 `-O3`)
 
@@ -68,9 +68,9 @@ Single-core throughput (`GB/s`, encode / decode) of `bench/bench_neoshuf.c` acro
 When a bit plane is a multiple of 4 KiB (power-of-two blocks from 32 KiB · `elem_size` up), the 8 output lines of each encode step fall in one L1D set; on an 8-way L1D that evicts the whole set, including input lines already prefetched (measured: +21% L1 load misses, +36% L2 fills), and encoding ran 10–30% slower than at neighbouring sizes (the dips at 64K/128K/256K/512K in older versions of the table above, and in `kcb`'s rows).  The x86 encoders now:
 
 - store the planes skewed when the plane size is within 255 bytes of a multiple of 4 KiB: planes 0–1 at once, 2–3, 4–5 and 6–7 one, two and three steps later, so a set takes 2 lines per step.  `avx512vbmi_gfni` holds the delayed lines in registers, `avx512bw` and `avx2` in a 4-line ring of tiles; in `avx2_gfni` the skew gained nothing and is not used;
-- line-align their 64-byte stores.  glibc `malloc` returns large buffers 16 bytes past a cache line, so every store straddled two lines, which cost ~10% everywhere and doubled the lines per set at 4 KiB strides.  The benchmark above uses 64-byte-aligned buffers and does not show this; on `malloc`'d buffers (one Frelon 2048×2048 frame) `avx512vbmi_gfni` encodes `uint16` blocks of 131072 elements at 18.2 GB/s instead of 14.2, and of 126976 elements at 19.4 instead of 18.5.
+- line-align their 64-byte stores.  glibc `malloc` returns large buffers 16 bytes past a cache line, so every store straddled two lines, which cost 4–16% at every size (compare the "before" values of the two tables below) and doubled the lines per set at 4 KiB strides (second table).
 
-Encode GB/s, 4 MiB buffer as above, before → after these changes (56K and 248K are the neighbouring non-power-of-two sizes):
+Encode GB/s, 4 MiB buffer as above (64-byte aligned), before → after these changes (56K and 248K are the neighbouring non-power-of-two sizes):
 
 | `elem_size` | impl | 56K | 64K | 248K | 256K |
 |---:|---|---:|---:|---:|---:|
@@ -89,7 +89,27 @@ Encode GB/s, 4 MiB buffer as above, before → after these changes (56K and 248K
 
 ¹ For `elem_size` = 4 a 64K block has 2 KiB planes, which were never affected.
 
-Still slower at power-of-two blocks: `elem_size` = 8, where the byte transpose stores 8 byte planes one block apart (the same burst; not yet handled: `avx512vbmi_gfni` 24.0 at 56K vs 19.4 at 64K); `avx2_gfni` and `avx2` (5–13%); `sse2`, whose 4 KiB tile only covers exact multiples (~25%).
+Encode GB/s with every buffer 16 bytes past a 64-byte boundary, as from `malloc` (`bench_neoshuf 7 4194304 16`), before → after; `kcb` is unchanged code, as a control:
+
+| `elem_size` | impl | 56K | 64K | 248K | 256K |
+|---:|---|---:|---:|---:|---:|
+| 1 | `avx512vbmi_gfni` | 39.9 → 42.0 | 23.9 → 35.8 | 40.5 → 41.6 | 23.7 → 37.2 |
+| 1 | `avx512bw` | 12.5 → 12.8 | 10.7 → 12.7 | 12.5 → 12.8 | 10.7 → 12.9 |
+| 1 | `avx2_gfni` | 30.8 → 32.5 | 22.4 → 26.8 | 31.3 → 32.8 | 22.5 → 27.6 |
+| 1 | `avx2` | 9.6 → 11.0 | 8.4 → 10.1 | 10.3 → 11.2 | 8.4 → 10.2 |
+| 1 | `kcb` | 26.1 → 26.4 | 11.8 → 11.9 | 26.5 → 26.3 | 11.8 → 12.1 |
+| 2 | `avx512vbmi_gfni` | 19.8 → 21.9 | 15.1 → 20.2 | 20.0 → 22.2 | 14.8 → 20.3 |
+| 2 | `avx512bw` | 9.5 → 10.0 | 8.4 → 9.9 | 9.4 → 9.9 | 8.4 → 10.0 |
+| 2 | `avx2_gfni` | 17.6 → 18.6 | 14.6 → 17.1 | 17.6 → 19.0 | 14.6 → 17.6 |
+| 2 | `avx2` | 8.2 → 8.8 | 7.1 → 8.2 | 8.1 → 8.9 | 7.0 → 8.2 |
+| 2 | `kcb` | 15.8 → 15.8 | 9.4 → 9.4 | 15.8 → 15.8 | 9.1 → 9.2 |
+| 4 | `avx512vbmi_gfni` | 20.0 → 22.1 | 19.6 → 21.4 | 20.8 → 21.8 | 14.9 → 20.2 |
+| 4 | `avx512bw` | 9.7 → 10.2 | 9.5 → 10.0 | 9.6 → 10.0 | 8.5 → 10.0 |
+| 4 | `avx2_gfni` | 17.7 → 18.1 | 17.4 → 18.2 | 18.0 → 18.8 | 14.7 → 17.1 |
+| 4 | `avx2` | 8.4 → 9.0 | 8.3 → 8.9 | 8.3 → 8.8 | 7.0 → 8.2 |
+| 4 | `kcb` | 16.5 → 17.0 | 16.5 → 16.9 | 16.4 → 16.9 | 9.3 → 9.6 |
+
+Still slower at power-of-two blocks: `elem_size` = 8, where the byte transpose stores 8 byte planes one block apart (the same burst; not yet handled: `avx512vbmi_gfni` 24.0 at 56K vs 19.4 at 64K); `avx2_gfni` and `avx2` (5–13%); `elem_size` = 1 with misaligned buffers (`avx512vbmi_gfni` 35.8 at 64K vs 42.0 at 56K); `sse2`, whose 4 KiB tile only covers exact multiples (~25%).
 
 ### Apple M2 (`arm64`, Apple Clang 21.0.0 `-O3`)
 
@@ -113,6 +133,6 @@ Measured before the power-of-two changes above (the NEON kernels are unchanged).
 
 `neoshuf` is licensed under the MIT License — see [`LICENSE`](LICENSE).
 
-- Requested and funded by [jonwright](https://github.com/jonwright); implemented by gemini-neon.
+- Requested and funded by [jonwright](https://github.com/jonwright); implemented by gemini-neon, and other LLMs after gemini-neon (including DeepSeek and Claude).
 - Portions of [`src/neoshuf_x86.h`](src/neoshuf_x86.h) are derived from [`kalcutter/bitshuffle`](https://github.com/kalcutter/bitshuffle) (`kcb`, Copyright (c) 2023 Kal Conley, dual-licensed MIT OR Apache-2.0, used here under MIT).
 - Compatible with the wire format defined by [`kiyo-masui/bitshuffle`](https://github.com/kiyo-masui/bitshuffle) (Copyright (c) 2014 Kiyoshi Masui, MIT).

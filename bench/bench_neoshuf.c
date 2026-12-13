@@ -1,7 +1,13 @@
 /*
  * Throughput benchmark: neoshuf (all supported tiers) vs kcb reference.
- * Measures 64 MiB warm-cache encode and decode GB/s across block sizes and dtypes.
+ * Encode and decode GB/s across block sizes (bytes) and dtypes.
  * Rows "<tier>+zz" time the centre + zigzag calls (neoshuf_*_block_zz).
+ *
+ *   bench_neoshuf [REPS [BYTES [OFFSET]]]     defaults: 5 reps, 64 MiB, offset 0
+ *
+ * OFFSET: every buffer (input, output, scratch) starts OFFSET bytes past a
+ * 64-byte boundary.  glibc malloc returns large blocks 16 bytes past one, so
+ * OFFSET = 16 shows what callers with malloc'd buffers get; 0 is the best case.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -105,19 +111,24 @@ static void bench_row(const char *label, bench_fn enc_fn, bench_fn dec_fn, int c
 
 static uint8_t *alloc64(size_t n) {
     void *p = NULL;
-    if (posix_memalign(&p, 64, n) != 0) abort();
+    if (posix_memalign(&p, 64, n + 64) != 0) abort();
     return (uint8_t *)p;
 }
 
 int main(int argc, char **argv) {
     const size_t total = (argc > 2) ? (size_t)strtoull(argv[2], NULL, 10) : (64u * 1024u * 1024u);
     const int reps = (argc > 1) ? atoi(argv[1]) : 5;
+    const size_t offset = (argc > 3) ? (size_t)strtoull(argv[3], NULL, 10) % 64u : 0;
     static const size_t elem_sizes[] = {1, 2, 4, 8};
 
-    uint8_t *in  = alloc64(total);
-    uint8_t *enc = alloc64(total);
-    uint8_t *dec = alloc64(total);
-    uint8_t *scr = alloc64(524288u);
+    uint8_t *in_mem  = alloc64(total);
+    uint8_t *enc_mem = alloc64(total);
+    uint8_t *dec_mem = alloc64(total);
+    uint8_t *scr_mem = alloc64(524288u);
+    uint8_t *in  = in_mem + offset;
+    uint8_t *enc = enc_mem + offset;
+    uint8_t *dec = dec_mem + offset;
+    uint8_t *scr = scr_mem + offset;
     fill_data(in, total);
     memset(enc, 0, total);
     memset(dec, 0, total);
@@ -132,9 +143,9 @@ int main(int argc, char **argv) {
         double dt = now_sec() - t0;
         if (dt < mem_best) mem_best = dt;
     }
-    printf("Backend: %s | %.1f MiB memcpy: %.2f GB/s | reps=%d\n\n",
+    printf("Backend: %s | %.1f MiB memcpy: %.2f GB/s | reps=%d | buffers 64-byte boundary + %zu\n\n",
            neoshuf_backend_name(), (double)total / (1024.0 * 1024.0),
-           (double)total / mem_best / 1e9, reps);
+           (double)total / mem_best / 1e9, reps, offset);
 
     int tiers = neoshuf_tier_count();
     for (size_t ei = 0; ei < sizeof(elem_sizes) / sizeof(elem_sizes[0]); ei++) {
@@ -161,6 +172,6 @@ int main(int argc, char **argv) {
         printf("\n");
     }
 
-    free(in); free(enc); free(dec); free(scr);
+    free(in_mem); free(enc_mem); free(dec_mem); free(scr_mem);
     return 0;
 }
