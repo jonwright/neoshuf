@@ -148,15 +148,58 @@ typedef void (*nshuf_kernel_zz_fn)(uint8_t *NSHUF_RESTRICT out,
  * 4 KiB: on an 8-way L1D the burst evicts the whole set, including input
  * lines already prefetched, which then miss again (seen as ~30% more L2
  * fills).  Encoding ran 10-30% slower than at nearby non-power-of-two sizes.
- * The AVX-512 VBMI+GFNI kernel then stores the planes skewed: planes 0-1 at
- * step t, 2-3 one step later, 4-5 two and 6-7 three steps later, so a set
- * takes 2 lines per step.  The skew is applied only when plane_stride is
- * within 255 bytes of a multiple of 4 KiB, where it pays; elsewhere it cost
- * 1-3%.  (The same skew through a ring of tiles in the AVX2 and AVX-512BW
- * kernels gained only ~5% there and cost ~2% elsewhere, so it is not used.)
+ * The x86 SIMD kernels then store the planes skewed: planes 0-1 at step t,
+ * 2-3 one step later, 4-5 two and 6-7 three steps later, so a set takes 2
+ * lines per step.  The skew is applied only when plane_stride is within 255
+ * bytes of a multiple of 4 KiB, where it pays; elsewhere it cost 1-3%.  The
+ * AVX-512 VBMI+GFNI kernel keeps the delayed lines in registers; the
+ * AVX-512BW and AVX2 ones in a 4-line ring of tiles (NSHUF_SKEW_FLUSH; a
+ * register delay line spilled in AVX-512BW).  In the AVX2+GFNI kernel the
+ * skew gained nothing, so it is not used there.
  */
 #define NSHUF_PLANES_SHARE_SETS(plane_stride) \
     ((plane_stride) >= 4096u - 255u && (((plane_stride) + 255u) & 4095u) < 511u)
+
+/*
+ * Encode kernels whose output pointer is not on a 64-byte line: a 64-byte store
+ * then straddles two lines.  That alone cost ~15% (glibc malloc returns
+ * buffers 16 bytes past a line), and it doubles the number of lines per L1D
+ * set in the 4 KiB plane_stride case, undoing most of the skew there.  So the
+ * h bytes of each output plane before the next line boundary are done first,
+ * by the kernel's own narrow paths, and the rest with line-aligned stores.
+ * h must be a multiple of 8 (out 8-byte aligned); the main part must keep at
+ * least 256 bytes per plane.  n_per_h: elements per output byte (8 for the
+ * bit transpose, 1 for the byte transposes); in_per_h: input bytes per output
+ * byte.
+ */
+#define NSHUF_PEEL_TO_LINE(body, out, in, n, P, zz, c, n_per_h, in_per_h)      \
+    do {                                                                       \
+        const size_t h_ = (size_t)(0u - (uintptr_t)(out)) & 63u;               \
+        if (h_ != 0 && (h_ & 7u) == 0 && (n) >= (h_ + 256u) * (n_per_h)) {     \
+            body((out), (in), h_ * (n_per_h), (P), (zz), (c));                 \
+            body((out) + h_, (in) + h_ * (in_per_h), (n) - h_ * (n_per_h),     \
+                 (P), (zz), (c));                                              \
+        } else {                                                               \
+            body((out), (in), (n), (P), (zz), (c));                            \
+        }                                                                      \
+    } while (0)
+
+/*
+ * Skewed flush for the tiled kernels (AVX2, AVX-512BW): after step t has
+ * filled ring[t & 3], STORE stores plane b, line l from ring[l & 3].  Run for
+ * t = 0 .. lines + 2.
+ */
+#define NSHUF_SKEW_FLUSH(t, lines, STORE)                                      \
+    do {                                                                       \
+        NSHUF_UNROLL(4)                                                        \
+        for (size_t g_ = 0; g_ < 4; g_++) {                                    \
+            if ((t) >= g_ && (t) - g_ < (lines)) {                             \
+                const size_t l = (t) - g_;                                     \
+                for (size_t b = 2 * g_; b < 2 * g_ + 2; b++)                   \
+                    STORE;                                                     \
+            }                                                                  \
+        }                                                                      \
+    } while (0)
 
 /*
  * Kernel operations table.
