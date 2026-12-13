@@ -84,6 +84,19 @@ static int check_guard(const uint8_t *raw, size_t len, uint8_t canary, const cha
     return 0;
 }
 
+/* Buffer placement: with g_place set, in/out/dec and scratch start at these
+   offsets modulo 64 (the line-alignment peel in the encode kernels); otherwise
+   wherever malloc puts them. */
+static int g_place = 0;
+static size_t g_in_mod, g_out_mod, g_scr_mod;
+#define PLACE_SLACK 64
+
+static uint8_t *place(uint8_t *raw, size_t mod) {
+    if (!g_place)
+        return raw;
+    return raw + ((mod - ((size_t)(uintptr_t)(raw + GUARD_BYTES) & 63u)) & 63u);
+}
+
 static int find_scalar_tier(void) {
     int n = neoshuf_tier_count();
     for (int t = 0; t < n; t++) {
@@ -100,16 +113,20 @@ static int find_scalar_tier(void) {
 static int run_tier_case(int tier, int scalar_tier, size_t size, size_t es, int pat,
                          int zz, uint64_t center, size_t *checks) {
     const size_t bytes = size * es;
-    uint8_t *in_raw   = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
-    uint8_t *out_raw  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
-    uint8_t *dec_raw  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
+    uint8_t *in_mem   = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES + PLACE_SLACK);
+    uint8_t *out_mem  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES + PLACE_SLACK);
+    uint8_t *dec_mem  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES + PLACE_SLACK);
     uint8_t *ref_in   = (uint8_t *)malloc(bytes + 1);
     uint8_t *ref_out  = (uint8_t *)malloc(bytes + 1);
-    uint8_t *scr_raw  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES);
-    if (!in_raw || !out_raw || !dec_raw || !ref_in || !ref_out || !scr_raw) {
+    uint8_t *scr_mem  = (uint8_t *)malloc(bytes + 2 * GUARD_BYTES + PLACE_SLACK);
+    if (!in_mem || !out_mem || !dec_mem || !ref_in || !ref_out || !scr_mem) {
         fprintf(stderr, "OOM\n");
         return 1;
     }
+    uint8_t *in_raw  = place(in_mem, g_in_mod);
+    uint8_t *out_raw = place(out_mem, g_out_mod);
+    uint8_t *dec_raw = place(dec_mem, g_out_mod);
+    uint8_t *scr_raw = place(scr_mem, g_scr_mod);
     memset(in_raw,  0xA1, bytes + 2 * GUARD_BYTES);
     memset(out_raw, 0xB2, bytes + 2 * GUARD_BYTES);
     memset(dec_raw, 0xC3, bytes + 2 * GUARD_BYTES);
@@ -176,7 +193,7 @@ static int run_tier_case(int tier, int scalar_tier, size_t size, size_t es, int 
     }
 
     (*checks)++;
-    free(in_raw); free(out_raw); free(dec_raw); free(ref_in); free(ref_out); free(scr_raw);
+    free(in_mem); free(out_mem); free(dec_mem); free(ref_in); free(ref_out); free(scr_mem);
     return 0;
 }
 
@@ -274,6 +291,41 @@ int main(int argc, char **argv) {
         }
         checks += tier_checks;
         printf("  tier %-16s : PASS (%zu cases)\n", neoshuf_tier_name(t), tier_checks);
+    }
+
+    /* Buffers at assorted offsets modulo 64 (8-byte multiples take the encode
+       kernels' line-alignment peel; odd ones must skip it), around 4 KiB
+       plane strides. */
+    {
+        static const size_t out_mods[] = {0, 8, 16, 48, 56, 1, 3, 40};
+        static const size_t in_mods[]  = {0, 16, 1, 16, 0, 16, 5, 0};
+        static const size_t scr_mods[] = {16, 0, 16, 40, 5, 16, 0, 1};
+        static const size_t place_sizes[] = {2560, 4096, 32768, 32832, 65536};
+        static const size_t place_es[] = {1, 2, 4, 8};
+        size_t place_checks = 0;
+        g_place = 1;
+        for (int t = 0; t < tiers; t++) {
+            if (!neoshuf_tier_supported(t))
+                continue;
+            for (size_t ei = 0; ei < sizeof(place_es) / sizeof(place_es[0]); ei++)
+                for (size_t si = 0; si < sizeof(place_sizes) / sizeof(place_sizes[0]); si++)
+                    for (size_t k = 0; k < sizeof(out_mods) / sizeof(out_mods[0]); k++) {
+                        g_out_mod = out_mods[k];
+                        g_in_mod = in_mods[k];
+                        g_scr_mod = scr_mods[k];
+                        if (run_tier_case(t, scalar_tier, place_sizes[si], place_es[ei], (int)(k & 3),
+                                          0, 0, &place_checks) != 0 ||
+                            run_tier_case(t, scalar_tier, place_sizes[si], place_es[ei], (int)(k & 3),
+                                          1, 1000, &place_checks) != 0) {
+                            fprintf(stderr, "  (buffers at in %% 64 = %zu, out %% 64 = %zu, scratch %% 64 = %zu)\n",
+                                    g_in_mod, g_out_mod, g_scr_mod);
+                            return 1;
+                        }
+                    }
+        }
+        g_place = 0;
+        checks += place_checks;
+        printf("  buffer placement      : PASS (%zu cases)\n", place_checks);
     }
 
     /* Also test public API roundtrip directly */

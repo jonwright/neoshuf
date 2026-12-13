@@ -1540,6 +1540,30 @@ NSHUF_INLINE void nshuf_transpose_8x8_u64_avx512(__m512i z[8]) {
     0x3b332b231b130b03LL, 0x3a322a221a120a02LL, \
     0x3931292119110901LL, 0x3830282018100800LL)
 
+/*
+ * Encode kernels whose output pointer is not on a 64-byte line: a 64-byte store
+ * then straddles two lines.  That alone cost ~15% (glibc malloc returns
+ * buffers 16 bytes past a line), and it doubles the number of lines per L1D
+ * set in the 4 KiB plane_stride case, undoing most of the skew below.  So the
+ * h bytes of each output plane before the next line boundary are done first,
+ * by the kernel's own narrow paths, and the rest with line-aligned stores.
+ * h must be a multiple of 8 (out 8-byte aligned); the main part must keep at
+ * least 256 bytes per plane.  n_per_h: elements per output byte (8 for the
+ * bit transpose, 1 for the byte transposes); in_per_h: input bytes per output
+ * byte.
+ */
+#define NSHUF_PEEL_TO_LINE(body, out, in, n, P, zz, c, n_per_h, in_per_h)      \
+    do {                                                                       \
+        const size_t h_ = (size_t)(0u - (uintptr_t)(out)) & 63u;               \
+        if (h_ != 0 && (h_ & 7u) == 0 && (n) >= (h_ + 256u) * (n_per_h)) {     \
+            body((out), (in), h_ * (n_per_h), (P), (zz), (c));                 \
+            body((out) + h_, (in) + h_ * (in_per_h), (n) - h_ * (n_per_h),     \
+                 (P), (zz), (c));                                              \
+        } else {                                                               \
+            body((out), (in), (n), (P), (zz), (c));                            \
+        }                                                                      \
+    } while (0)
+
 /* Bit-transpose 512 input bytes (one 64-byte line of each of the 8 output
    planes) into z[0..7], z[b] = plane b. */
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
@@ -1565,7 +1589,7 @@ NSHUF_INLINE void nshuf_trans_bit_line_avx512vbmi_gfni(__m512i z[8], const uint8
  * memory traffic).
  */
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_impl(uint8_t *NSHUF_RESTRICT out,
+NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_body(uint8_t *NSHUF_RESTRICT out,
                                                        const uint8_t *NSHUF_RESTRICT in,
                                                        size_t n, size_t plane_stride,
                                                        int zz, uint64_t center) {
@@ -1655,6 +1679,11 @@ NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_impl(uint8_t *NSHUF_RESTRICT o
                                  _mm_set_epi64x(0, (long long)q[b]));
     }
 }
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
+NSHUF_INLINE void nshuf_trans_bit_avx512vbmi_gfni_impl(uint8_t *NSHUF_RESTRICT out, const uint8_t *NSHUF_RESTRICT in,
+                                                        size_t n, size_t plane_stride, int zz, uint64_t center) {
+    NSHUF_PEEL_TO_LINE(nshuf_trans_bit_avx512vbmi_gfni_body, out, in, n, plane_stride, zz, center, 8, 8);
+}
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_bit_avx512vbmi_gfni)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
@@ -1731,7 +1760,7 @@ NSHUF_INLINE void nshuf_untrans_bit_avx512vbmi_gfni_impl(uint8_t *NSHUF_RESTRICT
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_bit_avx512vbmi_gfni)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-NSHUF_INLINE void nshuf_trans_byte_2_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+NSHUF_INLINE void nshuf_trans_byte_2_avx512vbmi_body(uint8_t *NSHUF_RESTRICT out,
                                                      const uint8_t *NSHUF_RESTRICT in,
                                                      size_t n, size_t plane_stride,
                                                      int zz, uint64_t center) {
@@ -1750,6 +1779,11 @@ NSHUF_INLINE void nshuf_trans_byte_2_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out
     }
     if (i < n)
         NSHUF_CALL_AVX2(trans_byte_2, out + i, in + i * 2, n - i, plane_stride, zz, center);
+}
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
+NSHUF_INLINE void nshuf_trans_byte_2_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out, const uint8_t *NSHUF_RESTRICT in,
+                                                      size_t n, size_t plane_stride, int zz, uint64_t center) {
+    NSHUF_PEEL_TO_LINE(nshuf_trans_byte_2_avx512vbmi_body, out, in, n, plane_stride, zz, center, 1, 2);
 }
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_byte_2_avx512vbmi)
 
@@ -1777,7 +1811,7 @@ NSHUF_INLINE void nshuf_untrans_byte_2_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT o
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_byte_2_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-NSHUF_INLINE void nshuf_trans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+NSHUF_INLINE void nshuf_trans_byte_4_avx512vbmi_body(uint8_t *NSHUF_RESTRICT out,
                                                      const uint8_t *NSHUF_RESTRICT in,
                                                      size_t n, size_t plane_stride,
                                                      int zz, uint64_t center) {
@@ -1804,6 +1838,11 @@ NSHUF_INLINE void nshuf_trans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out
     }
     if (i < n)
         NSHUF_CALL_AVX2(trans_byte_4, out + i, in + i * 4, n - i, plane_stride, zz, center);
+}
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
+NSHUF_INLINE void nshuf_trans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out, const uint8_t *NSHUF_RESTRICT in,
+                                                      size_t n, size_t plane_stride, int zz, uint64_t center) {
+    NSHUF_PEEL_TO_LINE(nshuf_trans_byte_4_avx512vbmi_body, out, in, n, plane_stride, zz, center, 1, 4);
 }
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_byte_4_avx512vbmi)
 
@@ -1839,7 +1878,7 @@ NSHUF_INLINE void nshuf_untrans_byte_4_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT o
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_untrans_byte_4_avx512vbmi)
 
 NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
-NSHUF_INLINE void nshuf_trans_byte_8_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out,
+NSHUF_INLINE void nshuf_trans_byte_8_avx512vbmi_body(uint8_t *NSHUF_RESTRICT out,
                                                      const uint8_t *NSHUF_RESTRICT in,
                                                      size_t n, size_t plane_stride,
                                                      int zz, uint64_t center) {
@@ -1857,6 +1896,11 @@ NSHUF_INLINE void nshuf_trans_byte_8_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out
     }
     if (i < n)
         NSHUF_CALL_AVX2(trans_byte_8, out + i, in + i * 8, n - i, plane_stride, zz, center);
+}
+NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni")
+NSHUF_INLINE void nshuf_trans_byte_8_avx512vbmi_impl(uint8_t *NSHUF_RESTRICT out, const uint8_t *NSHUF_RESTRICT in,
+                                                      size_t n, size_t plane_stride, int zz, uint64_t center) {
+    NSHUF_PEEL_TO_LINE(nshuf_trans_byte_8_avx512vbmi_body, out, in, n, plane_stride, zz, center, 1, 8);
 }
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("avx512bw,avx512vbmi,avx512vl,gfni") static, nshuf_trans_byte_8_avx512vbmi)
 
