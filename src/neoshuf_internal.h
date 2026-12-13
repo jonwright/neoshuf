@@ -219,9 +219,12 @@ typedef void (*nshuf_kernel_zz_fn)(uint8_t *NSHUF_RESTRICT out,
  * the interleaved side (after loading on encode, before storing on decode);
  * `trans_bit_zz` / `untrans_bit_zz` treat the bytes as elem_size 1 elements.
  */
+#define NSHUF_STRIP_ENC 1
+#define NSHUF_STRIP_DEC 2
+
 struct neoshuf_ops {
     const char *name;
-    int prefer_strip_mine;
+    int prefer_strip_mine; /* bitmask of NSHUF_STRIP_ENC / NSHUF_STRIP_DEC */
     void (*trans_bit)(uint8_t *NSHUF_RESTRICT out,
                       const uint8_t *NSHUF_RESTRICT in,
                       size_t n, size_t plane_stride);
