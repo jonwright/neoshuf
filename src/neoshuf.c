@@ -394,3 +394,7 @@ int neoshuf_decode_block_zz_tier(int tier, char *out, const char *in, char *scra
         return -1;
     return nshuf_decode_zz_with_ops(nshuf_tiers[tier], out, in, scratch, size, elem_size, center);
 }
+
+const char *neoshuf_version(void) {
+    return NEOSHUF_VERSION;
+}

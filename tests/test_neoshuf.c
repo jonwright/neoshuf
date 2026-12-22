@@ -205,6 +205,15 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    char ver[64];
+    snprintf(ver, sizeof(ver), "%d.%d.%d", NEOSHUF_VERSION_NUMBER / 10000,
+             NEOSHUF_VERSION_NUMBER / 100 % 100, NEOSHUF_VERSION_NUMBER % 100);
+    if (strcmp(neoshuf_version(), NEOSHUF_VERSION) != 0 || strcmp(ver, NEOSHUF_VERSION) != 0) {
+        fprintf(stderr, "FAIL: version: library %s, header %s, number %s\n",
+                neoshuf_version(), NEOSHUF_VERSION, ver);
+        return 1;
+    }
+
     /* API error checks */
     char buf[64], out[64], scr[64];
     memset(buf, 0, sizeof(buf));
@@ -259,7 +268,8 @@ int main(int argc, char **argv) {
 
     size_t checks = 0;
     int tiers = neoshuf_tier_count();
-    printf("neoshuf active backend: %s (tiers=%d)\n", neoshuf_backend_name(), tiers);
+    printf("neoshuf %s active backend: %s (tiers=%d)\n", neoshuf_version(),
+           neoshuf_backend_name(), tiers);
 
     for (int t = 0; t < tiers; t++) {
         if (!neoshuf_tier_supported(t)) {

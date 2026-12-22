@@ -36,10 +36,15 @@ make check-multi-tu # 3-TU runtime dispatch build + differential tests
 make check-san      # ASan + UBSan checks
 make check-ppc64le  # Freestanding Clang cross-compile for POWER8 & POWER9 ppc64le
 make check-win64    # Windows x64 single-TU & multi-TU cross-compile via MinGW-w64
+make check-tag TAG=v0.0.2  # Does a release tag match the version in the header? (CI runs it on tags)
 make bench          # Throughput of every tier (64 MiB, 5 reps), plus kcb if found
 ```
 
 `build/bench_neoshuf [REPS [BYTES [OFFSET]]]` (defaults 5, 64 MiB, 0; `make bench BENCH_ARGS="7 4194304 16"`) starts every buffer `OFFSET` bytes past a 64-byte boundary: 0 is the best case, 16 is where glibc `malloc` puts large blocks.  The x86 and POWER9 tables below are `build/bench_neoshuf 7 4194304` (and `5 67108864`, and `7 4194304 16`) pinned to one core with `taskset`.  The `kcb` row (and an extra oracle in `make check`) uses `KCB_C`, by default the first of `../pac-zstd/third_party/kcb/src/bitshuffle.c` and `../kalcutter_bitshuffle/src/bitshuffle.c` that exists.
+
+### Version
+
+`include/neoshuf.h` holds the version, so a vendored copy says which release it came from: `NEOSHUF_VERSION` (`"0.0.2"`) and `NEOSHUF_VERSION_NUMBER` (10000 · major + 100 · minor + patch, for `#if`).  `neoshuf_version()` returns the version the library was compiled as.  For a release, edit the three numbers there, then tag that commit `vMAJOR.MINOR.PATCH`.
 
 ## Benchmarks
 
