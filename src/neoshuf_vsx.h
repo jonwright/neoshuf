@@ -179,10 +179,10 @@ NSHUF_INLINE uint64_t nshuf_vsx_transpose8_u64(uint64_t x) {
     return x;
 }
 
-NSHUF_INLINE void nshuf_vsx_trans_bit_direct_impl(uint8_t *NSHUF_RESTRICT out,
-                                                  const uint8_t *NSHUF_RESTRICT in,
-                                                  size_t n, size_t plane_stride,
-                                                  int zz, uint64_t center) {
+NSHUF_INLINE void nshuf_trans_bit_vsx_impl(uint8_t *NSHUF_RESTRICT out,
+                                           const uint8_t *NSHUF_RESTRICT in,
+                                           size_t n, size_t plane_stride,
+                                           int zz, uint64_t center) {
     size_t i = 0;
     NSHUF_NO_UNROLL
     for (; n - i >= 128; i += 128) {
@@ -217,12 +217,12 @@ NSHUF_INLINE void nshuf_vsx_trans_bit_direct_impl(uint8_t *NSHUF_RESTRICT out,
             out_tail[b * plane_stride + q] = (uint8_t)(x >> (8 * b));
     }
 }
-NSHUF_KERNEL_PAIR(NSHUF_NOINLINE static, nshuf_vsx_trans_bit_direct)
+NSHUF_KERNEL_PAIR(NSHUF_NOINLINE static, nshuf_trans_bit_vsx)
 
-NSHUF_INLINE void nshuf_vsx_untrans_bit_direct_impl(uint8_t *NSHUF_RESTRICT out,
-                                                    const uint8_t *NSHUF_RESTRICT in,
-                                                    size_t n, size_t plane_stride,
-                                                    int zz, uint64_t center) {
+NSHUF_INLINE void nshuf_untrans_bit_vsx_impl(uint8_t *NSHUF_RESTRICT out,
+                                             const uint8_t *NSHUF_RESTRICT in,
+                                             size_t n, size_t plane_stride,
+                                             int zz, uint64_t center) {
     size_t i = 0;
     NSHUF_NO_UNROLL
     for (; n - i >= 128; i += 128) {
@@ -254,68 +254,7 @@ NSHUF_INLINE void nshuf_vsx_untrans_bit_direct_impl(uint8_t *NSHUF_RESTRICT out,
     if (zz)
         nshuf_zz_elems(out + i, out + i, n - i, 1, center, 1);
 }
-NSHUF_KERNEL_PAIR(NSHUF_NOINLINE static, nshuf_vsx_untrans_bit_direct)
-
-/* POWER9 L1D is 32 KiB 8-way with 128B lines (4K aliasing stride); tile 1024B -> 8x128B. */
-NSHUF_INLINE void nshuf_vsx_trans_bit_tiled_impl(uint8_t *NSHUF_RESTRICT out,
-                                                 const uint8_t *NSHUF_RESTRICT in,
-                                                 size_t n, size_t plane_stride,
-                                                 int zz, uint64_t center) {
-    NSHUF_ALIGN64 uint8_t tile[8][128];
-    size_t i = 0;
-    for (; n - i >= 1024; i += 1024) {
-        NSHUF_ZZ_CALL(nshuf_vsx_trans_bit_direct, &tile[0][0], in + i, 1024, 128, zz, center);
-        for (size_t b = 0; b < 8; b++) {
-            NSHUF_UNROLL(8)
-            for (size_t c = 0; c < 128; c += 16)
-                nshuf_vsx_st(nshuf_vsx_ld(tile[b] + c), out + b * plane_stride + i / 8 + c);
-        }
-    }
-    if (i < n)
-        NSHUF_ZZ_CALL(nshuf_vsx_trans_bit_direct, out + i / 8, in + i, n - i, plane_stride, zz, center);
-}
-NSHUF_KERNEL_PAIR(NSHUF_NOINLINE static, nshuf_vsx_trans_bit_tiled)
-
-NSHUF_INLINE void nshuf_vsx_untrans_bit_tiled_impl(uint8_t *NSHUF_RESTRICT out,
-                                                   const uint8_t *NSHUF_RESTRICT in,
-                                                   size_t n, size_t plane_stride,
-                                                   int zz, uint64_t center) {
-    NSHUF_ALIGN64 uint8_t tile[8][128];
-    size_t i = 0;
-    for (; n - i >= 1024; i += 1024) {
-        for (size_t b = 0; b < 8; b++) {
-            NSHUF_UNROLL(8)
-            for (size_t c = 0; c < 128; c += 16)
-                nshuf_vsx_st(nshuf_vsx_ld(in + b * plane_stride + i / 8 + c), tile[b] + c);
-        }
-        NSHUF_ZZ_CALL(nshuf_vsx_untrans_bit_direct, out + i, &tile[0][0], 1024, 128, zz, center);
-    }
-    if (i < n)
-        NSHUF_ZZ_CALL(nshuf_vsx_untrans_bit_direct, out + i, in + i / 8, n - i, plane_stride, zz, center);
-}
-NSHUF_KERNEL_PAIR(NSHUF_NOINLINE static, nshuf_vsx_untrans_bit_tiled)
-
-NSHUF_INLINE void nshuf_trans_bit_vsx_impl(uint8_t *NSHUF_RESTRICT out,
-                                           const uint8_t *NSHUF_RESTRICT in,
-                                           size_t n, size_t plane_stride,
-                                           int zz, uint64_t center) {
-    if (n >= 1024 && (plane_stride & 4095u) == 0)
-        NSHUF_ZZ_CALL(nshuf_vsx_trans_bit_tiled, out, in, n, plane_stride, zz, center);
-    else
-        NSHUF_ZZ_CALL(nshuf_vsx_trans_bit_direct, out, in, n, plane_stride, zz, center);
-}
-NSHUF_KERNEL_PAIR(static, nshuf_trans_bit_vsx)
-
-NSHUF_INLINE void nshuf_untrans_bit_vsx_impl(uint8_t *NSHUF_RESTRICT out,
-                                             const uint8_t *NSHUF_RESTRICT in,
-                                             size_t n, size_t plane_stride,
-                                             int zz, uint64_t center) {
-    if (n >= 1024 && (plane_stride & 4095u) == 0)
-        NSHUF_ZZ_CALL(nshuf_vsx_untrans_bit_tiled, out, in, n, plane_stride, zz, center);
-    else
-        NSHUF_ZZ_CALL(nshuf_vsx_untrans_bit_direct, out, in, n, plane_stride, zz, center);
-}
-NSHUF_KERNEL_PAIR(static, nshuf_untrans_bit_vsx)
+NSHUF_KERNEL_PAIR(NSHUF_NOINLINE static, nshuf_untrans_bit_vsx)
 
 NSHUF_INLINE void nshuf_trans_byte_2_vsx_impl(uint8_t *NSHUF_RESTRICT out,
                                               const uint8_t *NSHUF_RESTRICT in,

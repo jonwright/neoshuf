@@ -2,7 +2,7 @@
  * Host-executable ELFv2 little-endian emulation test for src/neoshuf_vsx.h.
  *
  * Emulates the exact POWER8/POWER9 <altivec.h> vector primitives used by
- * neoshuf_vsx.h and compares all VSX bit/byte kernels (direct and 4K-tiled)
+ * neoshuf_vsx.h and compares all VSX bit/byte kernels
  * against scalar / kcb reference across sizes and element widths.
  *
  * SPDX-License-Identifier: MIT
@@ -252,8 +252,8 @@ static void run_strip_decode(const struct neoshuf_ops *ops, uint8_t *out,
 
 int main(void) {
     static const size_t elem_sizes[] = {1, 2, 4, 8};
-    /* Include multiples of 32768 (4096 plane_stride -> hits VSX 1024B 4K-tiled path!)
-       and non-128-multiple sizes (hits <128 scalar tail). */
+    /* Include multiples of 32768 (4096 plane_stride) and non-128-multiple sizes
+       (hits <128 scalar tail). */
     static const size_t sizes[] = {
         0, 8, 16, 24, 120, 128, 136, 520, 1024, 2056, 4096, 8192, 32768, 33792, 65536
     };
@@ -300,6 +300,6 @@ int main(void) {
             free(in); free(vo); free(so); free(vd);
         }
     }
-    printf("VSX emulation PASS (%zu checks, plain and centre+zigzag, including 4K-tiled & direct paths)\n", checks);
+    printf("VSX emulation PASS (%zu checks, plain and centre+zigzag)\n", checks);
     return 0;
 }
