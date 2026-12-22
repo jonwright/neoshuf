@@ -1,5 +1,11 @@
 name: CI
-on: [push, pull_request]
+# Branches are tested through their pull request; push only covers main and tags,
+# otherwise every commit of a pull request runs twice.
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
 
 jobs:
   linux:
