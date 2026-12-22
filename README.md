@@ -11,12 +11,12 @@ Portable multi-architecture SIMD bitshuffle C library (`neoshuf_encode_block` / 
 - **Supports arbitrary `elem_size`**, with SIMD fast paths for `elem_size` = 1, 2, 4, and 8 bytes:
   - **x86 / x86-64**:
     - `avx512vbmi_gfni`: 512-byte (8×64 B cache-line-tiled) `vgf2p8affineqb` + single-`vpermb` + in-register 8×8 qword transpose (`nshuf_transpose_8x8_u64_avx512`) for encode and decode, plus 512-bit byte transposes for `elem_size` = 2, 4, and 8.
-    - `avx512bw`: 512-byte cache-line-tiled `vptestmb` / predicated `vpaddb` bit transpose + 512-bit byte transposes (`elem_size` = 2, 4).
+    - `avx512bw`: 512-byte encode bit transpose in vector registers (`vpunpck*` 8×8 word transpose, 3 rounds of `vpternlogq` bit swaps, `vpermw`), cache-line-tiled predicated `vpaddb` decode, + 512-bit byte transposes (`elem_size` = 2, 4).
     - `avx2_gfni`: 512-byte tiled `vgf2p8affineqb` (reversing plane order on decode to avoid byte-swap shuffles) — accelerates Intel hybrid/laptop CPUs without AVX-512.
     - `avx2`: 512-byte tiled `vpmovmskb` / Hacker's Delight + 256-bit byte transposes including 32-element `elem_size` = 4 and 256-bit `elem_size` = 8.
     - `sse2`: `pmovmskb` bit transpose, through a skewed 4-line ring near 4 KiB strides, + 128-bit byte transposes.
   - **AArch64 NEON (`neon`)**: baseline ARMv8.0-A `<arm_neon.h>` intrinsics (no inline asm, works across Apple Silicon and ARM64 servers): 3-stage `vuzp`/`vzip` + symmetric 3-round lane-wise 8×8 bit-swap (`vbslq_u8` + `vsliq_n_u8`/`vsriq_n_u8`).
-  - **POWER8 / POWER9 `ppc64le` (`vsx`)**: pure `<altivec.h>` intrinsics (`vpkuhum`/`vsrh` byte deinterleave, `vec_unpackh`/`vec_unpackl` + `vec_sel` interleave, 3-round `vec_sel`/`vec_sl`/`vec_sr` 8×8 bit transpose, 1024-byte 4K-anti-aliasing tile for `plane_stride % 4096 == 0`). Tested natively on POWER9 (GCC 9.4, `-mcpu=power8` and `-mcpu=power9`, and ASan + UBSan), by Clang 18 `ppc64le` cross-compilation and by host emulation tests (`tests/test_vsx_emu.c`). Clang 10 cannot compile it: its `<altivec.h>` has no `vec_xl` for `const` pointers.
+  - **POWER8 / POWER9 `ppc64le` (`vsx`)**: pure `<altivec.h>` intrinsics (`vpkuhum`/`vsrh` byte deinterleave, `vec_unpackh`/`vec_unpackl` + `vec_sel` interleave, 3-round `vec_sel`/`vec_sl`/`vec_sr` 8×8 bit transpose). Tested natively on POWER9 (GCC 9.4, `-mcpu=power8` and `-mcpu=power9`, and ASan + UBSan), by Clang 18 `ppc64le` cross-compilation and by host emulation tests (`tests/test_vsx_emu.c`). Clang 10 cannot compile it: its `<altivec.h>` has no `vec_xl` for `const` pointers.
   - **Scalar (`scalar`)**: portable Hacker's Delight 8×8 fallback.
 - **Optional centre + zigzag** (`neoshuf_encode_block_zz` / `neoshuf_decode_block_zz`, extra `uint64_t center` argument): each element `x` is mapped to `d = x - center`, `z = (d << 1) ^ -(d >> (N-1))` (modulo 2^N, N = 8·`elem_size`) on the fly, then bitshuffled as by `neoshuf_encode_block`, so values near `center` give mostly-zero high bit planes. For `elem_size` = 1, 2, 4, 8 only (others return -1), in every backend's fast path. The zigzag is always applied, so `center` = 0 is not the plain encode. The plain calls and kernels are unchanged: each kernel body is shared by a plain and a `_zz` instantiation.
 
@@ -43,7 +43,7 @@ make bench          # Throughput of every tier (64 MiB, 5 reps), plus kcb if fou
 
 ## Benchmarks
 
-Single-core throughput (`GB/s`, encode / decode) of `bench/bench_neoshuf.c` across `elem_size` = 1, 2, 4, 8 and blocks of 8K–512K **bytes** (a block of B bytes has bit planes of B / (8 · `elem_size`) bytes); pseudo-random high-entropy data (no data-dependent shortcuts); buffers 64-byte aligned unless stated.  The x86 and POWER9 numbers were measured on otherwise idle machines in December 2026; each is the median of several runs (5 for 4 MiB buffers, 3 for the Clang rows, 2 for 64 MiB), with the versions being compared run alternately.  Runs typically agreed to about 1%.
+Single-core throughput (`GB/s`, encode / decode) of `bench/bench_neoshuf.c` across `elem_size` = 1, 2, 4, 8 and blocks of 8K–512K **bytes** (a block of B bytes has bit planes of B / (8 · `elem_size`) bytes); pseudo-random high-entropy data (no data-dependent shortcuts); buffers 64-byte aligned unless stated.  The x86 and POWER9 numbers were measured on otherwise idle machines in December 2026; each is the median of several runs (4 or 5 for 4 MiB buffers, 2 for 64 MiB), with the versions being compared run alternately.  Runs typically agreed to about 1%.
 
 ### AMD EPYC 9454 (Genoa, Zen 4, `x86_64`, GCC 13.3 `-O3`)
 
@@ -74,27 +74,27 @@ When a bit plane is a multiple of 4 KiB (power-of-two blocks from 32 KiB · `ele
 - do the same in the `elem_size` = 8 byte transpose, which stores 8 byte planes one block apart (every x86 SIMD tier except `sse2`; `avx2_gfni` and `avx512bw` share the `avx2` kernel);
 - line-align their 64-byte stores.  glibc `malloc` returns large buffers 16 bytes past a cache line, so every store straddled two lines, which cost every tier but `sse2` 1–17% at 56K and 248K (compare the "before" values of the two tables below) and doubled the lines per set at 4 KiB strides (second table).
 
-Encode GB/s, 4 MiB buffer as above (64-byte aligned), before (5160b92) → after (a4933b5) these changes (56K and 248K are the neighbouring non-power-of-two sizes):
+Encode GB/s, 4 MiB buffer as above (64-byte aligned), before (5160b92) → after these changes (a4933b5; `avx512bw`: with its later vector-register encoder) (56K and 248K are the neighbouring non-power-of-two sizes):
 
 | `elem_size` | impl | 56K | 64K | 248K | 256K |
 |---:|---|---:|---:|---:|---:|
 | 1 | `avx512vbmi_gfni` | 46.2 → 46.6 | 34.5 → 44.1 | 44.6 → 46.2 | 34.1 → 44.3 |
-| 1 | `avx512bw` | 13.0 → 13.0 | 11.8 → 12.7 | 13.0 → 13.0 | 11.8 → 12.8 |
+| 1 | `avx512bw` | 13.0 → 28.6 | 11.8 → 24.6 | 13.0 → 28.6 | 11.8 → 24.8 |
 | 1 | `avx2_gfni` | 34.8 → 34.4 | 30.2 → 30.1 | 34.8 → 34.9 | 30.2 → 30.0 |
 | 1 | `avx2` | 11.2 → 11.3 | 9.4 → 10.0 | 11.3 → 11.3 | 9.3 → 10.0 |
 | 1 | `sse2` | 6.8 → 5.8 | 5.2 → 5.7 | 6.1 → 5.9 | 5.2 → 5.7 |
 | 2 | `avx512vbmi_gfni` | 24.3 → 24.0 | 21.3 → 23.6 | 24.4 → 24.2 | 20.4 → 23.1 |
-| 2 | `avx512bw` | 10.3 → 10.3 | 9.6 → 10.2 | 10.2 → 10.2 | 9.5 → 10.1 |
+| 2 | `avx512bw` | 10.3 → 18.1 | 9.6 → 16.8 | 10.2 → 17.9 | 9.5 → 16.7 |
 | 2 | `avx2_gfni` | 19.8 → 19.7 | 18.7 → 18.6 | 19.8 → 19.7 | 18.7 → 18.6 |
 | 2 | `avx2` | 9.0 → 9.0 | 7.8 → 8.2 | 9.0 → 9.0 | 7.8 → 8.2 |
 | 2 | `sse2` | 5.9 → 5.3 | 4.6 → 5.0 | 5.5 → 5.1 | 4.6 → 5.0 |
 | 4 | `avx512vbmi_gfni` | 24.1 → 23.6 | 24.2 → 23.9 | 24.3 → 24.1 | 20.6 → 23.3 |
-| 4 | `avx512bw` | 10.3 → 10.3 | 10.3 → 10.3 | 10.2 → 10.2 | 9.5 → 10.1 |
+| 4 | `avx512bw` | 10.3 → 18.2 | 10.3 → 18.1 | 10.2 → 17.9 | 9.5 → 16.6 |
 | 4 | `avx2_gfni` | 19.9 → 19.9 | 19.8 → 19.6 | 19.6 → 19.5 | 18.6 → 18.5 |
 | 4 | `avx2` | 9.1 → 9.1 | 9.0 → 9.1 | 8.9 → 8.9 | 7.8 → 8.2 |
 | 4 | `sse2` | 5.8 → 5.1 | 5.8 → 5.1 | 5.5 → 4.9 | 4.4 → 4.8 |
 | 8 | `avx512vbmi_gfni` | 24.3 → 24.0 | 20.2 → 23.8 | 23.9 → 23.8 | 18.0 → 22.8 |
-| 8 | `avx512bw` | 10.0 → 9.9 | 8.3 → 9.0 | 9.9 → 9.8 | 7.8 → 8.9 |
+| 8 | `avx512bw` | 10.0 → 17.0 | 8.3 → 14.6 | 9.9 → 16.1 | 7.8 → 13.7 |
 | 8 | `avx2_gfni` | 18.9 → 18.7 | 13.8 → 15.8 | 19.0 → 18.8 | 13.2 → 15.3 |
 | 8 | `avx2` | 8.9 → 8.9 | 7.5 → 8.2 | 8.8 → 8.5 | 6.6 → 7.5 |
 | 8 | `sse2` | 6.0 → 6.0 | 5.2 → 4.6 | 5.8 → 4.9 | 4.0 → 4.3 |
@@ -106,25 +106,25 @@ Encode GB/s with every buffer 16 bytes past a 64-byte boundary, as from `malloc`
 | `elem_size` | impl | 56K | 64K | 248K | 256K |
 |---:|---|---:|---:|---:|---:|
 | 1 | `avx512vbmi_gfni` | 41.1 → 43.6 | 24.1 → 37.3 | 40.4 → 43.9 | 24.2 → 39.1 |
-| 1 | `avx512bw` | 12.8 → 13.0 | 11.0 → 12.6 | 12.8 → 12.9 | 11.0 → 12.8 |
+| 1 | `avx512bw` | 12.8 → 28.2 | 11.0 → 23.5 | 12.8 → 28.4 | 11.0 → 24.0 |
 | 1 | `avx2_gfni` | 32.1 → 33.6 | 23.1 → 28.0 | 32.3 → 34.0 | 23.3 → 28.8 |
 | 1 | `avx2` | 10.5 → 11.2 | 8.6 → 9.9 | 10.5 → 11.2 | 8.6 → 10.0 |
 | 1 | `sse2` | 6.8 → 5.8 | 5.2 → 5.7 | 6.1 → 5.8 | 5.2 → 5.7 |
 | 1 | `kcb` | 27.5 → 27.6 | 12.1 → 12.1 | 27.4 → 27.5 | 12.4 → 12.4 |
 | 2 | `avx512vbmi_gfni` | 20.3 → 22.7 | 15.3 → 20.7 | 20.7 → 22.9 | 15.2 → 21.0 |
-| 2 | `avx512bw` | 9.7 → 10.1 | 8.6 → 9.8 | 9.7 → 10.0 | 8.6 → 10.0 |
+| 2 | `avx512bw` | 9.7 → 17.4 | 8.6 → 15.7 | 9.7 → 17.4 | 8.6 → 15.9 |
 | 2 | `avx2_gfni` | 18.0 → 19.2 | 15.0 → 17.6 | 18.1 → 19.6 | 14.9 → 18.2 |
 | 2 | `avx2` | 8.2 → 9.0 | 7.1 → 8.1 | 8.3 → 9.0 | 7.1 → 8.2 |
 | 2 | `sse2` | 5.9 → 5.3 | 4.6 → 4.9 | 5.5 → 5.1 | 4.6 → 5.0 |
 | 2 | `kcb` | 16.2 → 16.2 | 9.5 → 9.6 | 16.3 → 16.2 | 9.3 → 9.3 |
 | 4 | `avx512vbmi_gfni` | 20.3 → 22.3 | 20.1 → 21.9 | 21.3 → 22.8 | 15.3 → 20.7 |
-| 4 | `avx512bw` | 9.9 → 10.2 | 9.7 → 10.1 | 9.9 → 10.1 | 8.7 → 9.9 |
+| 4 | `avx512bw` | 9.9 → 17.6 | 9.7 → 17.4 | 9.9 → 17.5 | 8.7 → 15.9 |
 | 4 | `avx2_gfni` | 18.3 → 18.6 | 17.8 → 18.8 | 18.5 → 19.4 | 15.1 → 17.8 |
 | 4 | `avx2` | 8.4 → 9.0 | 8.3 → 9.0 | 8.3 → 8.9 | 7.1 → 8.1 |
 | 4 | `sse2` | 5.8 → 5.1 | 5.7 → 5.1 | 5.5 → 4.9 | 4.4 → 4.8 |
 | 4 | `kcb` | 17.1 → 17.0 | 16.9 → 16.9 | 17.0 → 17.0 | 9.6 → 9.5 |
 | 8 | `avx512vbmi_gfni` | 21.2 → 22.8 | 15.1 → 20.7 | 21.9 → 22.9 | 12.3 → 19.4 |
-| 8 | `avx512bw` | 9.6 → 9.9 | 7.6 → 9.0 | 9.6 → 9.7 | 7.0 → 8.8 |
+| 8 | `avx512bw` | 9.6 → 16.4 | 7.6 → 14.2 | 9.6 → 15.6 | 7.0 → 13.1 |
 | 8 | `avx2_gfni` | 17.1 → 16.8 | 11.6 → 14.6 | 17.5 → 18.0 | 10.6 → 14.3 |
 | 8 | `avx2` | 8.2 → 8.7 | 6.8 → 8.1 | 8.1 → 8.5 | 6.0 → 7.3 |
 | 8 | `sse2` | 6.0 → 6.0 | 5.1 → 4.5 | 5.7 → 4.9 | 4.0 → 4.2 |
@@ -134,7 +134,7 @@ Still slower at power-of-two blocks than at their neighbours (64K vs 56K, 256K v
 
 - `avx2_gfni`: 12–14% for `elem_size` = 1, about 5% for 2 and 4, 15–18% for 8;
 - `avx2`: 8–12%;
-- `avx512bw` with `elem_size` = 8: 9%;
+- `avx512bw`: 7–15%;
 - `sse2` with `elem_size` = 8: 13–23%;
 - `avx512vbmi_gfni`: at most 5%, but 8–15% with misaligned buffers.
 
@@ -148,28 +148,28 @@ No GFNI or VBMI, so `avx512bw` is the tier selected at run time.  **4.0 MiB buff
 
 | `elem_size` | impl | 8K | 56K | 64K | 128K | 248K | 256K | 512K |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | `avx512bw` (GCC) | 4.0 / 10.8 | 4.0 / 11.2 | 4.8 / 10.4 | 4.9 / 10.3 | 4.0 / 11.5 | 4.9 / 10.4 | 4.9 / 9.6 |
-| 1 | `avx512bw` (Clang) | 8.9 / 12.2 | 8.8 / 12.1 | 8.4 / 11.9 | 8.4 / 11.9 | 8.9 / 12.2 | 8.4 / 11.9 | 8.5 / 11.7 |
-| 1 | `avx2` (GCC) | 7.0 / 6.7 | 7.7 / 7.4 | 6.7 / 7.1 | 6.7 / 7.1 | 7.8 / 7.5 | 6.7 / 7.0 | 6.7 / 6.6 |
-| 1 | `sse2` (GCC) | 4.6 / 3.9 | 5.1 / 4.0 | 4.6 / 3.9 | 4.7 / 3.9 | 5.1 / 4.0 | 4.6 / 3.9 | 4.5 / 3.9 |
-| 1 | `kcb` (GCC) | 9.6 / 11.8 | 11.1 / 12.3 | 6.4 / 11.9 | 6.4 / 11.9 | 11.2 / 12.4 | 6.5 / 11.9 | 6.5 / 11.6 |
-| 2 | `avx512bw` (GCC) | 3.9 / 8.0 | 3.5 / 8.0 | 4.1 / 7.6 | 4.1 / 7.6 | 3.5 / 8.2 | 4.1 / 7.6 | 3.9 / 6.8 |
-| 2 | `avx512bw` (Clang) | 6.6 / 9.7 | 6.4 / 9.4 | 6.4 / 8.7 | 6.4 / 8.9 | 6.4 / 9.8 | 6.4 / 8.9 | 5.9 / 7.7 |
-| 2 | `avx2` (GCC) | 6.0 / 5.3 | 5.6 / 5.5 | 5.1 / 5.4 | 5.2 / 5.4 | 5.7 / 5.6 | 5.1 / 5.5 | 4.8 / 5.1 |
-| 2 | `sse2` (GCC) | 4.0 / 3.3 | 4.0 / 3.3 | 3.7 / 3.3 | 3.7 / 3.3 | 4.0 / 3.4 | 3.7 / 3.3 | 3.5 / 3.2 |
-| 2 | `kcb` (GCC) | 7.5 / 8.9 | 7.3 / 9.1 | 4.8 / 8.6 | 4.8 / 8.6 | 7.4 / 9.2 | 4.8 / 8.6 | 4.6 / 7.6 |
-| 4 | `avx512bw` (GCC) | 5.0 / 7.5 | 3.6 / 7.9 | 3.4 / 7.9 | 4.1 / 7.6 | 3.5 / 8.2 | 4.1 / 7.7 | 3.9 / 6.9 |
-| 4 | `avx512bw` (Clang) | 6.6 / 8.9 | 6.4 / 9.5 | 6.3 / 9.4 | 6.4 / 8.9 | 6.3 / 9.6 | 6.3 / 8.8 | 5.8 / 7.8 |
-| 4 | `avx2` (GCC) | 5.7 / 5.0 | 5.4 / 5.4 | 5.3 / 5.4 | 5.1 / 5.4 | 5.8 / 5.6 | 5.1 / 5.4 | 4.8 / 5.1 |
-| 4 | `sse2` (GCC) | 3.7 / 3.2 | 3.7 / 3.3 | 3.6 / 3.3 | 3.6 / 3.3 | 4.0 / 3.3 | 3.6 / 3.3 | 3.5 / 3.2 |
-| 4 | `kcb` (GCC) | 7.4 / 8.3 | 6.3 / 8.8 | 5.8 / 8.8 | 4.5 / 8.7 | 7.1 / 9.2 | 4.5 / 8.7 | 4.3 / 7.7 |
-| 8 | `avx512bw` (GCC) | 4.6 / 7.3 | 3.5 / 7.6 | 3.2 / 7.6 | 3.1 / 7.7 | 3.8 / 8.0 | 3.7 / 7.5 | 3.6 / 6.8 |
-| 8 | `avx512bw` (Clang) | 5.2 / 9.1 | 5.2 / 9.1 | 5.2 / 9.1 | 5.2 / 9.2 | 5.4 / 9.2 | 5.2 / 8.5 | 5.1 / 7.6 |
-| 8 | `avx2` (GCC) | 5.4 / 5.1 | 5.1 / 5.1 | 4.9 / 5.2 | 4.9 / 5.3 | 4.9 / 5.5 | 4.7 / 5.3 | 4.5 / 5.1 |
-| 8 | `sse2` (GCC) | 3.7 / 3.1 | 3.5 / 3.1 | 3.4 / 3.1 | 3.4 / 3.2 | 3.4 / 3.2 | 3.3 / 3.1 | 3.3 / 3.1 |
-| 8 | `kcb` (GCC) | 6.1 / 7.0 | 5.5 / 7.2 | 5.2 / 7.3 | 5.1 / 7.5 | 6.1 / 7.5 | 4.0 / 7.3 | 3.9 / 6.8 |
+| 1 | `avx512bw` (GCC) | 11.7 / 10.1 | 11.8 / 10.6 | 10.9 / 9.9 | 11.0 / 9.9 | 12.0 / 10.9 | 11.0 / 9.9 | 10.8 / 9.1 |
+| 1 | `avx512bw` (Clang) | 12.2 / 12.1 | 12.2 / 12.1 | 11.8 / 11.9 | 11.8 / 11.9 | 12.3 / 12.2 | 11.8 / 11.9 | 11.7 / 11.8 |
+| 1 | `avx2` (GCC) | 6.8 / 6.6 | 7.6 / 7.2 | 6.6 / 6.9 | 6.6 / 7.0 | 7.6 / 7.3 | 6.6 / 6.9 | 6.6 / 6.5 |
+| 1 | `sse2` (GCC) | 4.6 / 3.9 | 5.1 / 3.9 | 4.6 / 3.9 | 4.6 / 3.9 | 5.1 / 3.9 | 4.5 / 3.9 | 4.4 / 3.8 |
+| 1 | `kcb` (GCC) | 9.4 / 11.6 | 11.0 / 12.2 | 6.4 / 11.8 | 6.4 / 11.8 | 11.0 / 12.3 | 6.4 / 11.9 | 6.5 / 11.5 |
+| 2 | `avx512bw` (GCC) | 10.3 / 7.7 | 9.4 / 7.7 | 8.5 / 7.2 | 8.5 / 7.3 | 9.6 / 7.9 | 8.5 / 7.3 | 7.4 / 6.6 |
+| 2 | `avx512bw` (Clang) | 10.5 / 9.7 | 9.6 / 9.4 | 9.2 / 8.9 | 9.3 / 8.9 | 9.7 / 9.8 | 9.2 / 8.9 | 7.8 / 7.8 |
+| 2 | `avx2` (GCC) | 5.9 / 5.3 | 5.5 / 5.5 | 5.0 / 5.4 | 5.1 / 5.4 | 5.6 / 5.5 | 5.0 / 5.3 | 4.7 / 5.0 |
+| 2 | `sse2` (GCC) | 3.9 / 3.3 | 3.9 / 3.3 | 3.6 / 3.3 | 3.6 / 3.3 | 3.9 / 3.3 | 3.6 / 3.3 | 3.5 / 3.2 |
+| 2 | `kcb` (GCC) | 7.5 / 8.8 | 7.3 / 9.0 | 4.8 / 8.5 | 4.8 / 8.6 | 7.3 / 9.1 | 4.8 / 8.6 | 4.6 / 7.5 |
+| 4 | `avx512bw` (GCC) | 10.1 / 7.2 | 9.6 / 7.6 | 9.4 / 7.6 | 8.6 / 7.3 | 9.4 / 7.9 | 8.4 / 7.3 | 7.4 / 6.7 |
+| 4 | `avx512bw` (Clang) | 10.5 / 8.9 | 9.8 / 9.5 | 9.5 / 9.4 | 9.2 / 8.8 | 9.5 / 9.6 | 9.1 / 8.8 | 7.8 / 7.9 |
+| 4 | `avx2` (GCC) | 5.6 / 4.9 | 5.3 / 5.3 | 5.1 / 5.3 | 5.0 / 5.3 | 5.7 / 5.5 | 5.0 / 5.3 | 4.7 / 5.0 |
+| 4 | `sse2` (GCC) | 3.7 / 3.2 | 3.7 / 3.3 | 3.6 / 3.3 | 3.5 / 3.3 | 3.9 / 3.3 | 3.5 / 3.3 | 3.5 / 3.2 |
+| 4 | `kcb` (GCC) | 7.3 / 8.2 | 6.3 / 8.7 | 5.7 / 8.7 | 4.4 / 8.5 | 7.1 / 9.0 | 4.4 / 8.4 | 4.3 / 7.6 |
+| 8 | `avx512bw` (GCC) | 7.7 / 7.1 | 7.8 / 7.3 | 7.4 / 7.3 | 7.4 / 7.4 | 7.4 / 7.7 | 6.9 / 7.2 | 6.2 / 6.5 |
+| 8 | `avx512bw` (Clang) | 7.3 / 9.1 | 7.3 / 9.0 | 7.2 / 9.0 | 7.2 / 9.2 | 7.1 / 9.3 | 6.9 / 8.5 | 6.5 / 7.7 |
+| 8 | `avx2` (GCC) | 5.3 / 5.0 | 5.0 / 5.0 | 4.8 / 5.1 | 4.8 / 5.2 | 4.8 / 5.4 | 4.6 / 5.2 | 4.5 / 5.0 |
+| 8 | `sse2` (GCC) | 3.7 / 3.0 | 3.5 / 3.1 | 3.2 / 3.1 | 3.3 / 3.1 | 3.4 / 3.2 | 3.3 / 3.1 | 3.3 / 3.1 |
+| 8 | `kcb` (GCC) | 6.0 / 6.9 | 5.5 / 7.1 | 4.9 / 7.2 | 5.0 / 7.3 | 6.0 / 7.4 | 4.0 / 7.2 | 3.9 / 6.7 |
 
-GCC's `avx512bw` encoder is slow on this CPU: slower than the `avx2` tier, and about half the speed of the Clang build for `elem_size` = 1.  On Zen 4 the two compilers are within 13% of each other.  Use Clang here if encode speed matters.
+The `avx512bw` encoder used to go through mask registers (`vptestmb`, `kmovq`).  Compared with that (a4933b5), the current one is 1.7–3.0× as fast here with GCC and 1.3–1.6× with Clang (Zen 4, GCC: 1.5–2.2×).
 
 ### POWER9 (`ppc64le`, 2.3–3.8 GHz, 64 KiB pages, GCC 9.4 `-O3 -mcpu=power9`)
 
@@ -177,25 +177,25 @@ GCC's `avx512bw` encoder is slow on this CPU: slower than the `avx2` tier, and a
 
 | `elem_size` | working set | impl | 8K | 56K | 64K | 128K | 248K | 256K | 512K |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 4 MiB | `vsx` | 6.9 / 5.8 | 7.1 / 6.0 | 6.2 / 5.5 | 6.2 / 5.5 | 7.1 / 6.0 | 6.2 / 5.5 | 6.2 / 5.5 |
-| 1 | 4 MiB | `kcb` (scalar) | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.5 / 1.6 | 1.5 / 1.6 |
-| 2 | 4 MiB | `vsx` | 5.1 / 4.5 | 5.2 / 4.8 | 4.7 / 4.5 | 4.8 / 4.5 | 5.2 / 4.8 | 4.8 / 4.5 | 4.8 / 4.5 |
-| 2 | 4 MiB | `kcb` (scalar) | 1.3 / 1.3 | 1.3 / 1.4 | 1.2 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.4 / 1.4 |
-| 4 | 4 MiB | `vsx` | 4.5 / 4.5 | 4.7 / 4.6 | 4.7 / 4.7 | 4.3 / 4.4 | 4.7 / 4.7 | 4.3 / 4.4 | 4.3 / 4.4 |
-| 4 | 4 MiB | `kcb` (scalar) | 1.3 / 1.4 | 1.3 / 1.4 | 1.2 / 1.4 | 1.3 / 1.4 | 1.4 / 1.4 | 1.4 / 1.4 | 1.4 / 1.4 |
-| 8 | 4 MiB | `vsx` | 4.2 / 4.0 | 4.5 / 4.0 | 4.4 / 4.0 | 4.4 / 4.1 | 4.5 / 4.1 | 4.1 / 3.9 | 4.1 / 3.8 |
-| 8 | 4 MiB | `kcb` (scalar) | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.1 | 0.8 / 1.1 | 0.8 / 1.1 | 0.8 / 1.0 |
-| 1 | 64 MiB | `vsx` | 6.3 / 4.9 | 6.3 / 5.8 | 5.8 / 4.4 | 5.7 / 4.6 | 6.3 / 6.0 | 5.7 / 4.7 | 5.6 / 4.7 |
-| 1 | 64 MiB | `kcb` (scalar) | 1.3 / 1.5 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 |
-| 2 | 64 MiB | `vsx` | 4.3 / 3.5 | 4.5 / 4.1 | 4.2 / 3.3 | 4.1 / 3.5 | 4.4 / 4.3 | 4.1 / 3.6 | 4.1 / 3.6 |
-| 2 | 64 MiB | `kcb` (scalar) | 1.1 / 1.2 | 1.2 / 1.3 | 1.1 / 1.3 | 1.2 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 |
-| 4 | 64 MiB | `vsx` | 4.2 / 3.7 | 4.3 / 4.0 | 4.3 / 4.0 | 4.0 / 3.3 | 4.3 / 4.3 | 4.0 / 3.5 | 4.0 / 3.5 |
-| 4 | 64 MiB | `kcb` (scalar) | 1.2 / 1.3 | 1.2 / 1.4 | 1.1 / 1.4 | 1.2 / 1.4 | 1.2 / 1.4 | 1.2 / 1.4 | 1.2 / 1.4 |
-| 8 | 64 MiB | `vsx` | 4.1 / 3.8 | 4.3 / 3.5 | 4.2 / 3.5 | 4.2 / 3.7 | 4.2 / 3.9 | 3.9 / 3.2 | 3.9 / 3.2 |
+| 1 | 4 MiB | `vsx` | 6.9 / 5.8 | 7.1 / 6.0 | 7.1 / 6.0 | 7.1 / 6.0 | 7.0 / 6.0 | 7.0 / 6.0 | 7.1 / 5.8 |
+| 1 | 4 MiB | `kcb` (scalar) | 1.4 / 1.6 | 1.4 / 1.6 | 1.5 / 1.6 | 1.4 / 1.6 | 1.3 / 1.6 | 1.4 / 1.6 | 1.5 / 1.6 |
+| 2 | 4 MiB | `vsx` | 5.1 / 4.5 | 5.2 / 4.8 | 5.2 / 4.8 | 5.2 / 4.8 | 5.2 / 4.9 | 5.2 / 4.8 | 5.2 / 4.8 |
+| 2 | 4 MiB | `kcb` (scalar) | 1.3 / 1.3 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 |
+| 4 | 4 MiB | `vsx` | 4.5 / 4.5 | 4.7 / 4.7 | 4.7 / 4.7 | 4.7 / 4.7 | 4.7 / 4.7 | 4.7 / 4.7 | 4.7 / 4.7 |
+| 4 | 4 MiB | `kcb` (scalar) | 1.3 / 1.4 | 1.3 / 1.4 | 1.2 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 |
+| 8 | 4 MiB | `vsx` | 4.3 / 4.0 | 4.5 / 4.0 | 4.4 / 4.0 | 4.4 / 4.1 | 4.5 / 4.1 | 4.5 / 4.1 | 4.5 / 4.0 |
+| 8 | 4 MiB | `kcb` (scalar) | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.1 | 0.8 / 1.1 | 0.8 / 1.0 | 0.8 / 1.0 |
+| 1 | 64 MiB | `vsx` | 6.3 / 4.9 | 6.3 / 5.8 | 6.3 / 5.7 | 6.3 / 5.9 | 6.3 / 6.0 | 6.4 / 5.9 | 6.4 / 5.8 |
+| 1 | 64 MiB | `kcb` (scalar) | 1.4 / 1.5 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 | 1.4 / 1.6 |
+| 2 | 64 MiB | `vsx` | 4.3 / 3.5 | 4.5 / 4.2 | 4.5 / 4.2 | 4.5 / 4.2 | 4.4 / 4.3 | 4.4 / 4.3 | 4.4 / 4.3 |
+| 2 | 64 MiB | `kcb` (scalar) | 1.1 / 1.2 | 1.2 / 1.3 | 1.1 / 1.4 | 1.2 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 | 1.3 / 1.4 |
+| 4 | 64 MiB | `vsx` | 4.2 / 3.7 | 4.3 / 4.0 | 4.3 / 4.0 | 4.3 / 4.2 | 4.3 / 4.3 | 4.4 / 4.2 | 4.3 / 4.3 |
+| 4 | 64 MiB | `kcb` (scalar) | 1.2 / 1.3 | 1.2 / 1.4 | 1.1 / 1.4 | 1.2 / 1.4 | 1.3 / 1.4 | 1.2 / 1.4 | 1.2 / 1.4 |
+| 8 | 64 MiB | `vsx` | 4.1 / 3.8 | 4.3 / 3.5 | 4.2 / 3.5 | 4.2 / 3.7 | 4.2 / 4.0 | 4.2 / 3.9 | 4.2 / 3.8 |
 | 8 | 64 MiB | `kcb` (scalar) | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 | 0.8 / 1.0 |
 
 - Without `-mcpu=power9` (the Ubuntu GCC default is POWER8 code) `vsx` runs 10–20% slower.
-- The dips where the bit plane is a multiple of 4 KiB (64K, 128K, 256K and 512K for `elem_size` = 1) are caused by the 4 KiB tile itself.  A build with the tile disabled has no dip: at those sizes it encodes 8–15% and decodes 6–9% faster in 4 MiB, and 6–13% and 19–29% faster in 64 MiB.  The tile is still in the code.
+- There is no special case for 4 KiB plane strides: a 1 KiB tile for them (up to a4933b5) made those sizes slower, by up to 13% in encode and 9% in decode in 4 MiB, and by up to 12% and 22% in 64 MiB.
 
 ### Apple M2 (`arm64`, Apple Clang 21.0.0 `-O3`)
 
