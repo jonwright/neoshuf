@@ -224,6 +224,88 @@ NSHUF_INLINE __m128i nshuf_zz_dec_sse2(int zz, size_t es, __m128i z, uint64_t c)
     }
 }
 
+/*
+ * In-register encode bit transpose, or pmovmskb with a skewed ring near 4 KiB
+ * strides.  The first needs 16 xmm: with the 8 of 32-bit mode it is slower than
+ * pmovmskb on Zen 4.
+ */
+#if defined(__x86_64__) || defined(_M_X64)
+#define NSHUF_SSE2_16_REGS 1
+#else
+#define NSHUF_SSE2_16_REGS 0
+#endif
+
+#if NSHUF_SSE2_16_REGS
+/* Swap the bits of a selected by m << s with the bits of b selected by m. */
+#define NSHUF_BITSWAP_SSE2(a, b, s, m)                                         \
+    do {                                                                       \
+        const __m128i t_ = _mm_and_si128(_mm_xor_si128(_mm_srli_epi64((a), (s)), (b)), (m)); \
+        (b) = _mm_xor_si128((b), t_);                                          \
+        (a) = _mm_xor_si128((a), _mm_slli_epi64(t_, (s)));                     \
+    } while (0)
+
+/*
+ * Bit-transpose 128 input bytes: z[b] = 16 bytes of plane b.  The pmovmskb loop
+ * below makes 64 two-byte stores for this, and its speed on Zen 4 changed by 15%
+ * with the address of the loop.
+ */
+NSHUF_TARGET("sse2")
+NSHUF_INLINE void nshuf_trans_bit_128_sse2(__m128i z[8], const uint8_t *in,
+                                           int zz, uint64_t center) {
+    const __m128i m4 = _mm_set1_epi8(0x0f);
+    const __m128i m2 = _mm_set1_epi8(0x33);
+    const __m128i m1 = _mm_set1_epi8(0x55);
+    __m128i t[8];
+
+    NSHUF_UNROLL(8)
+    for (size_t k = 0; k < 8; k++)
+        z[k] = _mm_loadu_si128((const __m128i *)(in + k * 16));
+    if (zz) {
+        const __m128i c = _mm_set1_epi8((char)center);
+        NSHUF_UNROLL(8)
+        for (size_t k = 0; k < 8; k++)
+            z[k] = _mm_sub_epi8(z[k], c);
+    }
+
+    /* Four perfect shuffles of the 128 bytes: z[m] = bytes m, m + 8, ... */
+    NSHUF_UNROLL(2)
+    for (int r = 0; r < 2; r++) {
+        NSHUF_UNROLL(4)
+        for (size_t k = 0; k < 4; k++) {
+            t[2 * k]     = _mm_unpacklo_epi8(z[k], z[k + 4]);
+            t[2 * k + 1] = _mm_unpackhi_epi8(z[k], z[k + 4]);
+        }
+        NSHUF_UNROLL(4)
+        for (size_t k = 0; k < 4; k++) {
+            z[2 * k]     = _mm_unpacklo_epi8(t[k], t[k + 4]);
+            z[2 * k + 1] = _mm_unpackhi_epi8(t[k], t[k + 4]);
+        }
+    }
+
+    /* 8x8 bit transpose across the registers: bit m of z[b] = bit b of byte m. */
+    NSHUF_UNROLL(4)
+    for (size_t k = 0; k < 4; k++)
+        NSHUF_BITSWAP_SSE2(z[k], z[k + 4], 4, m4);
+    NSHUF_UNROLL(2)
+    for (size_t k = 0; k < 8; k += 4) {
+        NSHUF_BITSWAP_SSE2(z[k], z[k + 2], 2, m2);
+        NSHUF_BITSWAP_SSE2(z[k + 1], z[k + 3], 2, m2);
+    }
+    NSHUF_UNROLL(4)
+    for (size_t k = 0; k < 8; k += 2)
+        NSHUF_BITSWAP_SSE2(z[k], z[k + 1], 1, m1);
+
+    /* Zigzag (d << 1) ^ (d >> 7) on the planes: 0 = sign, b = (b - 1) ^ sign. */
+    if (zz) {
+        const __m128i sign = z[7];
+        NSHUF_UNROLL(7)
+        for (size_t b = 7; b > 0; b--)
+            z[b] = _mm_xor_si128(z[b - 1], sign);
+        z[0] = sign;
+    }
+}
+#endif
+
 NSHUF_TARGET("sse2")
 NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
                                               const uint8_t *NSHUF_RESTRICT in,
@@ -231,6 +313,15 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
                                               int zz, uint64_t center) {
     size_t i = 0;
     const size_t p = n / 8;
+#if NSHUF_SSE2_16_REGS
+    for (; i + 16 <= p; i += 16) {
+        __m128i z[8];
+        nshuf_trans_bit_128_sse2(z, in + i * 8, zz, center);
+        NSHUF_UNROLL(8)
+        for (size_t b = 0; b < 8; b++)
+            _mm_storeu_si128((__m128i *)(out + b * plane_stride + i), z[b]);
+    }
+#endif
     for (; i + 2 <= p; i += 2) {
         __m128i u = nshuf_zz_enc_sse2(zz, 1, _mm_loadu_si128((const __m128i *)(in + i * 8)), center);
         nshuf_store16(out + 7 * plane_stride + i, (uint16_t)_mm_movemask_epi8(u));
@@ -253,6 +344,7 @@ NSHUF_INLINE void nshuf_trans_bit_sse2_block(uint8_t *NSHUF_RESTRICT out,
     }
 }
 
+#if !NSHUF_SSE2_16_REGS
 NSHUF_TARGET("sse2")
 NSHUF_INLINE void nshuf_store_line_sse2(uint8_t *dst, const void *src) {
     const __m128i *s = (const __m128i *)src;
@@ -286,15 +378,19 @@ NSHUF_NOINLINE static void nshuf_trans_bit_sse2_skewed(uint8_t *NSHUF_RESTRICT o
     if (done < p)
         nshuf_trans_bit_sse2_block(out + done, in + done * 8, n - done * 8, plane_stride, zz, center);
 }
+#endif
+
 NSHUF_TARGET("sse2")
 NSHUF_INLINE void nshuf_trans_bit_sse2_impl(uint8_t *NSHUF_RESTRICT out,
                                             const uint8_t *NSHUF_RESTRICT in,
                                             size_t n, size_t plane_stride,
                                             int zz, uint64_t center) {
+#if !NSHUF_SSE2_16_REGS
     if (NSHUF_UNLIKELY(n >= 2048 && NSHUF_PLANES_SHARE_SETS(plane_stride))) {
         nshuf_trans_bit_sse2_skewed(out, in, n, plane_stride, zz, center);
         return;
     }
+#endif
     nshuf_trans_bit_sse2_block(out, in, n, plane_stride, zz, center);
 }
 NSHUF_KERNEL_PAIR(NSHUF_TARGET("sse2") static, nshuf_trans_bit_sse2)
