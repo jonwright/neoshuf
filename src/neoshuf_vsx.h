@@ -31,7 +31,8 @@ typedef __vector signed long long   nshuf_v2i64;
 #endif
 
 NSHUF_INLINE nshuf_v16u8 nshuf_vsx_ld(const uint8_t *p) {
-    return vec_xl(0, (const unsigned char *)p);
+    /* Clang 10 has no vec_xl for pointers to const. */
+    return vec_xl(0, (unsigned char *)(uintptr_t)p);
 }
 
 NSHUF_INLINE void nshuf_vsx_st(nshuf_v16u8 v, uint8_t *p) {

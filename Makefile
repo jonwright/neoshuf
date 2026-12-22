@@ -42,7 +42,7 @@ $(BUILD)/test_neoshuf: tests/test_neoshuf.c $(BUILD)/libneoshuf.a $(REF_OBJ)
 	$(CC) $(CFLAGS) -std=c99 $(INCS) $(REF_DEFS) $^ -o $@
 
 $(BUILD)/test_vsx_emu: tests/test_vsx_emu.c src/neoshuf_vsx.h src/neoshuf_scalar.h | $(BUILD)
-	$(CC) $(CFLAGS) -Wno-psabi -std=c11 $(INCS) tests/test_vsx_emu.c -o $@
+	$(CC) $(CFLAGS) -Wno-psabi -Wno-unknown-warning-option -std=c11 $(INCS) tests/test_vsx_emu.c -o $@
 
 $(BUILD)/bench_neoshuf: bench/bench_neoshuf.c $(BUILD)/libneoshuf.a $(REF_OBJ)
 	$(CC) $(CFLAGS) -std=c99 $(INCS) $(REF_DEFS) $^ -o $@
@@ -73,7 +73,7 @@ check-san: | $(BUILD)
 	    -o $(BUILD)/test_neoshuf_san
 	$(BUILD)/test_neoshuf_san quick
 	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-	    -Wall -Wextra -Werror -Wno-psabi -std=c11 $(INCS) tests/test_vsx_emu.c \
+	    -Wall -Wextra -Werror -Wno-psabi -Wno-unknown-warning-option -std=c11 $(INCS) tests/test_vsx_emu.c \
 	    -o $(BUILD)/test_vsx_emu_san
 	$(BUILD)/test_vsx_emu_san
 
