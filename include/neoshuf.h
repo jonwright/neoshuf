@@ -7,6 +7,23 @@
 #ifndef NEOSHUF_H
 #define NEOSHUF_H
 
+/* Release version: edit these three numbers, the rest follows. */
+#define NEOSHUF_VERSION_MAJOR 0
+#define NEOSHUF_VERSION_MINOR 0
+#define NEOSHUF_VERSION_PATCH 2
+
+/* For #if: 10000 * major + 100 * minor + patch. */
+#define NEOSHUF_VERSION_NUMBER \
+    (NEOSHUF_VERSION_MAJOR * 10000 + NEOSHUF_VERSION_MINOR * 100 + NEOSHUF_VERSION_PATCH)
+
+/* "major.minor.patch" */
+#define NEOSHUF_STR_(x) #x
+#define NEOSHUF_STR(x) NEOSHUF_STR_(x)
+#define NEOSHUF_VERSION \
+    NEOSHUF_STR(NEOSHUF_VERSION_MAJOR) "." \
+    NEOSHUF_STR(NEOSHUF_VERSION_MINOR) "." \
+    NEOSHUF_STR(NEOSHUF_VERSION_PATCH)
+
 #include <stddef.h>
 #if defined(_MSC_VER) && _MSC_VER < 1600
 typedef unsigned __int64 neoshuf_uint64_t;
@@ -71,6 +88,13 @@ int neoshuf_decode_block_zz(char *out, const char *in, char *scratch,
  * "avx2", "sse2", "neon", "vsx", "scalar").
  */
 const char *neoshuf_backend_name(void);
+
+/*
+ * Return the version the library was compiled as.  It differs from
+ * NEOSHUF_VERSION when the caller was compiled with the header of another
+ * version.
+ */
+const char *neoshuf_version(void);
 
 #ifdef __cplusplus
 }

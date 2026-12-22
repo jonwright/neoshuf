@@ -22,7 +22,7 @@ REF_OBJ =
 REF_DEFS =
 endif
 
-.PHONY: all check check-c89 check-multi-tu check-san check-vsx-emu check-ppc64le check-win64 bench clean
+.PHONY: all check check-c89 check-multi-tu check-san check-vsx-emu check-ppc64le check-win64 check-tag bench clean
 
 all: $(BUILD)/libneoshuf.a
 
@@ -89,6 +89,13 @@ check-win64: | $(BUILD)
 	x86_64-w64-mingw32-gcc -O3 -std=c99 -Wall -Wextra -Werror -DNEOSHUF_MULTI_TU $(AVX2_FLAGS) $(INCS) -c src/neoshuf_x86_avx2.c -o $(BUILD)/win_avx2.o
 	x86_64-w64-mingw32-gcc -O3 -std=c99 -Wall -Wextra -Werror -DNEOSHUF_MULTI_TU $(AVX512_FLAGS) $(INCS) -c src/neoshuf_x86_avx512.c -o $(BUILD)/win_avx512.o
 	x86_64-w64-mingw32-gcc -O3 -std=c99 -Wall -Wextra -Werror $(INCS) tests/test_neoshuf.c $(BUILD)/win_sse2.o $(BUILD)/win_avx2.o $(BUILD)/win_avx512.o -o $(BUILD)/test_neoshuf_mt.exe
+
+# make check-tag TAG=v0.0.2: does the tag match the version in the header?
+check-tag:
+	@v=v$$(printf '#include "neoshuf.h"\n@NEOSHUF_VERSION\n' | $(CC) -E -P -Iinclude -x c - | \
+	    sed -n '/^@/s/[^0-9.]//gp'); \
+	if [ "$$v" = "$(TAG)" ]; then echo "tag $(TAG) matches include/neoshuf.h"; \
+	else echo "error: tag is '$(TAG)' but include/neoshuf.h says $$v" >&2; exit 1; fi
 
 # BENCH_ARGS: REPS BYTES OFFSET, e.g. make bench BENCH_ARGS="7 4194304 16"
 bench: $(BUILD)/bench_neoshuf

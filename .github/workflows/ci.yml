@@ -16,6 +16,8 @@ jobs:
         cc: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
+      - run: make check-tag TAG="$GITHUB_REF_NAME" CC=${{ matrix.cc }}
+        if: startsWith(github.ref, 'refs/tags/v')
       - run: make -j4 check CC=${{ matrix.cc }}
       - run: make -j4 check-multi-tu CC=${{ matrix.cc }}
       - run: make -j4 check-san CC=${{ matrix.cc }}
