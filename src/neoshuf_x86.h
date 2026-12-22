@@ -1305,29 +1305,80 @@ NSHUF_INLINE uint64_t nshuf_mm_cvtsi128_u64(__m128i a) {
 #endif
 }
 
-/* Bit-transpose 512 input bytes into tile[b] = 64 bytes of plane b. */
+/*
+ * Delta swap between two registers of an 8x8 bit transpose: the bits of a and b
+ * selected by m go to a (b's moved up by s), the others to b (a's moved down).
+ */
+#define NSHUF_BITSWAP_AVX512(a, b, s, m)                                       \
+    do {                                                                       \
+        const __m512i a_ = (a);                                                \
+        (a) = _mm512_ternarylogic_epi64((m), a_, _mm512_slli_epi64((b), (s)), 0xca); \
+        (b) = _mm512_ternarylogic_epi64((m), _mm512_srli_epi64(a_, (s)), (b), 0xca); \
+    } while (0)
+
+/*
+ * Bit-transpose 512 input bytes: z[b] = 64 bytes of plane b.
+ *
+ * All in vector registers.  Going through mask registers (vptestmb + kmovq)
+ * was 1.7-3 times slower on Cascade Lake with GCC and 1.3-1.6 times with Clang.
+ * GCC also stored each line as 8 qwords and loaded it back as one zmm, probably
+ * without store forwarding.
+ */
 NSHUF_TARGET("avx512bw,avx512vl")
-NSHUF_INLINE void nshuf_trans_bit_tile_avx512bw(uint64_t tile[8][8], const uint8_t *in,
+NSHUF_INLINE void nshuf_trans_bit_line_avx512bw(__m512i z[8], const uint8_t *in,
                                                 int zz, uint64_t center) {
-    const __m512i c0 = _mm512_set1_epi8(0x01);
-    const __m512i c1 = _mm512_set1_epi8(0x02);
-    const __m512i c2 = _mm512_set1_epi8(0x04);
-    const __m512i c3 = _mm512_set1_epi8(0x08);
-    const __m512i c4 = _mm512_set1_epi8(0x10);
-    const __m512i c5 = _mm512_set1_epi8(0x20);
-    const __m512i c6 = _mm512_set1_epi8(0x40);
+    /* Per 128-bit lane: word m = bytes m and m + 8. */
+    const __m512i pairs = _mm512_set4_epi32(0x0f070e06, 0x0d050c04, 0x0b030a02, 0x09010800);
+    /* Word 4 * k + l of the result = word 8 * l + k (register k, lane l). */
+    const __m512i order = _mm512_set_epi64(0x001f0017000f0007LL, 0x001e0016000e0006LL,
+                                           0x001d0015000d0005LL, 0x001c0014000c0004LL,
+                                           0x001b0013000b0003LL, 0x001a0012000a0002LL,
+                                           0x0019001100090001LL, 0x0018001000080000LL);
+    const __m512i m4 = _mm512_set1_epi8(0x0f);
+    const __m512i m2 = _mm512_set1_epi8(0x33);
+    const __m512i m1 = _mm512_set1_epi8(0x55);
+    __m512i a[8], t[8], u[8];
+
     NSHUF_UNROLL(8)
-    for (size_t k = 0; k < 8; k++) {
-        const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + k * 64)), center);
-        tile[0][k] = (uint64_t)_mm512_test_epi8_mask(a, c0);
-        tile[1][k] = (uint64_t)_mm512_test_epi8_mask(a, c1);
-        tile[2][k] = (uint64_t)_mm512_test_epi8_mask(a, c2);
-        tile[3][k] = (uint64_t)_mm512_test_epi8_mask(a, c3);
-        tile[4][k] = (uint64_t)_mm512_test_epi8_mask(a, c4);
-        tile[5][k] = (uint64_t)_mm512_test_epi8_mask(a, c5);
-        tile[6][k] = (uint64_t)_mm512_test_epi8_mask(a, c6);
-        tile[7][k] = (uint64_t)_mm512_movepi8_mask(a);
+    for (size_t k = 0; k < 8; k++)
+        a[k] = _mm512_shuffle_epi8(
+            nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + k * 64)), center), pairs);
+
+    /* 8x8 word transpose in each lane: z[m] = bytes m, m + 8, ... of the input. */
+    NSHUF_UNROLL(4)
+    for (size_t k = 0; k < 8; k += 2) {
+        t[k]     = _mm512_unpacklo_epi16(a[k], a[k + 1]);
+        t[k + 1] = _mm512_unpackhi_epi16(a[k], a[k + 1]);
     }
+    NSHUF_UNROLL(2)
+    for (size_t k = 0; k < 8; k += 4) {
+        u[k]     = _mm512_unpacklo_epi32(t[k], t[k + 2]);
+        u[k + 1] = _mm512_unpackhi_epi32(t[k], t[k + 2]);
+        u[k + 2] = _mm512_unpacklo_epi32(t[k + 1], t[k + 3]);
+        u[k + 3] = _mm512_unpackhi_epi32(t[k + 1], t[k + 3]);
+    }
+    NSHUF_UNROLL(4)
+    for (size_t k = 0; k < 4; k++) {
+        z[2 * k]     = _mm512_unpacklo_epi64(u[k], u[k + 4]);
+        z[2 * k + 1] = _mm512_unpackhi_epi64(u[k], u[k + 4]);
+    }
+
+    /* 8x8 bit transpose across the registers: bit m of z[b] = bit b of byte m. */
+    NSHUF_UNROLL(4)
+    for (size_t k = 0; k < 4; k++)
+        NSHUF_BITSWAP_AVX512(z[k], z[k + 4], 4, m4);
+    NSHUF_UNROLL(2)
+    for (size_t k = 0; k < 8; k += 4) {
+        NSHUF_BITSWAP_AVX512(z[k], z[k + 2], 2, m2);
+        NSHUF_BITSWAP_AVX512(z[k + 1], z[k + 3], 2, m2);
+    }
+    NSHUF_UNROLL(4)
+    for (size_t k = 0; k < 8; k += 2)
+        NSHUF_BITSWAP_AVX512(z[k], z[k + 1], 1, m1);
+
+    NSHUF_UNROLL(8)
+    for (size_t b = 0; b < 8; b++)
+        z[b] = _mm512_permutexvar_epi16(order, z[b]);
 }
 
 NSHUF_TARGET("avx512bw,avx512vl")
@@ -1347,35 +1398,27 @@ NSHUF_INLINE void nshuf_trans_bit_avx512bw_body(uint8_t *NSHUF_RESTRICT out,
     const size_t lines = p / 64;
 
     if (lines >= 4 && NSHUF_PLANES_SHARE_SETS(plane_stride)) {
-        /* Skewed stores (NSHUF_PLANES_SHARE_SETS) from a 4-line ring of tiles:
-           a register delay line spills here (7 zmm of constants). */
-        NSHUF_ALIGN64 uint64_t ring[4][8][8];
+        /* Skewed stores (NSHUF_PLANES_SHARE_SETS) from a 4-line ring of tiles. */
+        NSHUF_ALIGN64 uint8_t ring[4][8][64];
         for (size_t t = 0; t < lines + 3; t++) {
-            if (t < lines)
-                nshuf_trans_bit_tile_avx512bw(ring[t & 3], in + t * 512, zz, center);
+            if (t < lines) {
+                __m512i z[8];
+                nshuf_trans_bit_line_avx512bw(z, in + t * 512, zz, center);
+                NSHUF_UNROLL(8)
+                for (size_t b = 0; b < 8; b++)
+                    _mm512_store_si512((void *)ring[t & 3][b], z[b]);
+            }
             NSHUF_SKEW_FLUSH(t, lines, _mm512_storeu_si512((void *)(out + b * plane_stride + l * 64),
                                                            _mm512_load_si512((const void *)ring[l & 3][b])));
         }
         i = lines * 64;
-    } else if (p >= 64) {
-        NSHUF_ALIGN64 uint64_t tile[8][8];
+    } else {
         for (; i + 64 <= p; i += 64) {
-            NSHUF_UNROLL(8)
-            for (size_t k = 0; k < 8; k++) {
-                const __m512i a = nshuf_zz_enc_avx512(zz, 1, _mm512_loadu_si512((const void *)(in + (i + k * 8) * 8)), center);
-                tile[0][k] = (uint64_t)_mm512_test_epi8_mask(a, c0);
-                tile[1][k] = (uint64_t)_mm512_test_epi8_mask(a, c1);
-                tile[2][k] = (uint64_t)_mm512_test_epi8_mask(a, c2);
-                tile[3][k] = (uint64_t)_mm512_test_epi8_mask(a, c3);
-                tile[4][k] = (uint64_t)_mm512_test_epi8_mask(a, c4);
-                tile[5][k] = (uint64_t)_mm512_test_epi8_mask(a, c5);
-                tile[6][k] = (uint64_t)_mm512_test_epi8_mask(a, c6);
-                tile[7][k] = (uint64_t)_mm512_movepi8_mask(a);
-            }
+            __m512i z[8];
+            nshuf_trans_bit_line_avx512bw(z, in + i * 8, zz, center);
             NSHUF_UNROLL(8)
             for (size_t b = 0; b < 8; b++)
-                _mm512_storeu_si512((void *)(out + b * plane_stride + i),
-                                    _mm512_load_si512((const void *)tile[b]));
+                _mm512_storeu_si512((void *)(out + b * plane_stride + i), z[b]);
         }
     }
     for (; i + 8 <= p; i += 8) {
